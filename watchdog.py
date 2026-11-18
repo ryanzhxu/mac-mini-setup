@@ -35,8 +35,10 @@ Usage:
 
 import json
 import os
+import shutil
 import smtplib
 import socket
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -52,6 +54,10 @@ LOG_KEEP = 3
 # A job that has not succeeded in this long is considered stale, unless its own
 # state file overrides it with "max_age_seconds".
 DEFAULT_MAX_AGE = 26 * 3600
+# Free-space floor, as a percentage of the boot volume. A full disk does not
+# break one job, it breaks every job at once -- and often cannot even write the
+# state file that would explain why, so it surfaces as "unreadable" instead.
+DISK_MIN_PERCENT = float(os.environ.get("WATCHDOG_DISK_MIN_PERCENT", "10"))
 # Consecutive failures before a *failing* job is escalated. Transient failures
 # are normal and should not page anyone; persistent ones should.
 FAILURE_THRESHOLD = 3
@@ -208,6 +214,64 @@ def send(subject, body, dry_run=False):
     return True
 
 
+def smart_status():
+    """The boot disk's SMART status, or None if it cannot be read."""
+    try:
+        result = subprocess.run(["diskutil", "info", "/"],
+                                capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if "SMART Status" in line and ":" in line:
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def host_health():
+    """Check the machine itself, not the jobs. Returns (problems, summary).
+
+    The job checks above cannot see the box getting sick, and this one is a
+    second-hand 2014 Mac with a single SSD of unknown age and no redundancy --
+    everything depends on that one disk. A dying or full disk would otherwise
+    show up only as every job failing at once, with no explanation.
+    """
+    problems, summary = [], []
+
+    try:
+        total, _used, free = shutil.disk_usage("/")
+        percent = free / total * 100.0
+        summary.append("disk: %.0f GB free of %.0f GB (%.1f%%)"
+                       % (free / 1e9, total / 1e9, percent))
+        if percent < DISK_MIN_PERCENT:
+            problems.append((
+                "host:disk-space",
+                "disk is only %.1f%% free (%.0f GB of %.0f GB), below the %.0f%% "
+                "floor — a full disk fails every job at once"
+                % (percent, free / 1e9, total / 1e9, DISK_MIN_PERCENT),
+            ))
+    except OSError as error:
+        problems.append(("host:disk-space",
+                         "cannot read disk usage for /: %s" % error))
+
+    status = smart_status()
+    if status is None:
+        # Not alertable: an unavailable reading would otherwise fire hourly
+        # forever. It still goes in the digest so it is never simply invisible.
+        summary.append("SMART: could not read (reported in digest only)")
+    else:
+        summary.append("SMART: %s" % status)
+        if status.lower() != "verified":
+            problems.append((
+                "host:smart",
+                "SMART status is %r, not 'Verified' — this disk is reporting a "
+                "fault and there is no redundancy. Get data off it." % status,
+            ))
+
+    return problems, summary
+
+
 def read_jobs():
     """Return (jobs, unreadable). Unreadable files are problems, not absences."""
     jobs, unreadable = [], []
@@ -294,6 +358,8 @@ def main():
 
     jobs, unreadable = read_jobs()
     problems, healthy = assess(jobs, unreadable, now)
+    host_problems, host_summary = host_health()
+    problems = host_problems + problems   # the machine comes before its jobs
     memory = load_alert_memory()
     alerts = memory.setdefault("alerts", {})
     sent_anything = False
@@ -316,7 +382,7 @@ def main():
         body += "\n".join("  - " + d for d in due)
         body += "\n\nChecked %d job state file%s in %s at %s.\n" % (
             len(jobs), "" if len(jobs) == 1 else "s", STATE_DIR, now.astimezone())
-        if send("[%s] %d job problem%s" % (
+        if send("[%s] %d problem%s" % (
                 HOST, len(due), "" if len(due) == 1 else "s"), body, dry_run):
             sent_anything = True
             for key, _ in problems:
@@ -343,6 +409,7 @@ def main():
                       and datetime.now().hour == DIGEST_HOUR)
     if force or due_for_digest:
         lines = ["Daily status for %s — %s" % (HOST, now.astimezone().strftime("%Y-%m-%d %H:%M")), ""]
+        lines += ["Host:"] + ["  " + s for s in host_summary] + [""]
         if problems:
             lines.append("PROBLEMS (%d):" % len(problems))
             lines += ["  - " + d for _, d in problems]
