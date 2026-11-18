@@ -141,7 +141,76 @@ want to find out now.
 
 ---
 
-## Part 5 — Afterwards (optional, any time)
+## Part 5 — The watchdog (do this *before* scheduling anything)
+
+Not optional, and not any project's job. One watchdog covers every scheduled
+job on the box, and it has to exist before the first job is installed —
+otherwise a job that dies looks exactly like a job that ran and found nothing.
+
+```bash
+./install-watchdog.sh ryan@mac-mini.local
+```
+
+Installs `~/bin/watchdog.py` and `~/bin/jobstate.py`, plus an hourly
+LaunchAgent (`com.ryanxu.watchdog`). Then, once:
+
+29. Create a Google app password at <https://myaccount.google.com/apppasswords>
+    (needs 2-Step Verification enabled), and store it in the mini's Keychain:
+    ```bash
+    ssh -t mini "security add-generic-password \
+        -s mac-mini-watchdog -a <your-gmail> -w '<16-char app password>'"
+    ssh mini '/usr/bin/python3 ~/bin/watchdog.py --test-email'
+    ```
+    **Until this is done the watchdog is installed but mute**, which is the
+    worst of the three states — it looks like coverage and provides none.
+
+### The contract every job must honour
+
+Jobs record outcomes through the shared helper, never by hand-rolling the JSON:
+
+```bash
+/usr/bin/python3 ~/bin/jobstate.py success <name> --max-age 7200 --note "..."
+/usr/bin/python3 ~/bin/jobstate.py failure <name> --max-age 7200 --note "..."
+```
+
+`--max-age` is the job's real cadence plus a grace period. **Set it.** It is the
+only thing that lets one generic watchdog distinguish a healthy hourly job from
+a daily job that died at lunch, and the 26-hour default hides exactly that.
+
+Two things to know when writing a plist:
+
+- **launchd reads no shell profile**, so `~/.zshenv` does not apply. Use
+  absolute paths (`/Users/ryan/.local/bin/uv`) or wrap in `zsh -lc`. A plist
+  that merely says `uv` fails with "no such file or directory" — silently.
+- The watchdog deliberately runs under `/usr/bin/python3` with stdlib only. The
+  thing that reports breakage must not share the failure modes of the things it
+  reports on, so it does not depend on `uv`, a managed Python, or any venv.
+
+### What it does
+
+| State | Behaviour |
+|---|---|
+| Ran, found nothing | one log line, no mail |
+| Ran, failed once or twice | counted, no mail |
+| Ran, failed ≥3 times consecutively | email, then at most one repeat per 12h |
+| **Did not run at all** | **email — stale heartbeat, the state nothing else catches** |
+| State file unparseable | email. "Could not look" must never read as "all clear" |
+| Problem resolved | email, so a vanishing alert is never ambiguous |
+| Nothing wrong | daily digest ~09:00 |
+
+That digest is the watchdog watching itself. It cannot alert on its own death,
+so the digest's **absence** is the signal: if it stops arriving, assume nothing
+is being checked.
+
+```bash
+ssh mini '/usr/bin/python3 ~/bin/jobstate.py show'          # every job's state
+ssh mini '/usr/bin/python3 ~/bin/watchdog.py --dry-run'     # what it would send
+ssh mini 'tail -20 ~/Library/Logs/mac-mini-watchdog.log'
+```
+
+---
+
+## Part 6 — Afterwards (optional, any time)
 
 - **Tailscale** — reach it from anywhere, and get a residential Canadian IP
   on demand. **Not yet done, and the obvious command does not work:**
