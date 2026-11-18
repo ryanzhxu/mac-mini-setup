@@ -88,6 +88,11 @@ ssh mini "tail -40 some.log"
 
 ## See also
 
+- `~/Developer/MAC-MINI-PROJECT-ROADMAP.md` — **the work queue.** Which projects
+  move onto the mini, in what order, the quoted evidence for why each needs it,
+  and which ones were evaluated and rejected.
+- `~/Developer/MAC-MINI-SETUP-STATUS.md` — machine state, and the conventions
+  per-project provisioning must honour.
 - `~/Developer/MAC-MINI-HOME-SERVER.md` — the longer reference: services to
   run, Tailscale, SMB/Time Machine, what not to put on it.
 - `~/Developer/ORACLE-CLOUD-ACCOUNTS.md` — cloud capacity, for the things
