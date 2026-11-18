@@ -159,8 +159,8 @@ LaunchAgent (`com.ryanxu.watchdog`). Then, once:
     Verification must be on for *that* account — then write it to the mini.
     The prompt does not echo, and the password never enters your shell history
     or a process argument list:
-    ```bash
-    read -rs -p "app password: " PW && echo
+    ```sh
+    printf 'app password: '; stty -echo; read -r PW; stty echo; printf '\n'
     ssh mini "umask 077; mkdir -p ~/.config/mac-mini-watchdog; \
         cat > ~/.config/mac-mini-watchdog/credentials.json" <<JSON
     {"address": "you@gmail.com", "password": "$PW"}
@@ -169,6 +169,9 @@ LaunchAgent (`com.ryanxu.watchdog`). Then, once:
 
     ssh mini '/usr/bin/python3 ~/bin/watchdog.py --test-email'
     ```
+    The `stty -echo` form works in both zsh and bash. Do **not** use
+    `read -rs -p` — macOS defaults to zsh, where `-p` means coprocess and it
+    fails with `read: -p: no coprocess`.
     That file holds the **address as well as** the password, so it is both
     sender and recipient and no email address lives in this repo. Changing
     mailbox means rewriting one file — no code change, no redeploy. The

@@ -141,8 +141,9 @@ def save_alert_memory(memory):
 
 SETUP_HINT = (
     "no credentials at %s. Create it with (password is not echoed, and never\n"
-    "appears in shell history or in an argument list):\n"
-    '  read -rs -p "app password: " PW && echo\n'
+    "appears in shell history or in an argument list; the stty form works in\n"
+    "both zsh and bash, unlike `read -rs -p`):\n"
+    "  printf 'app password: '; stty -echo; read -r PW; stty echo; printf '\\n'\n"
     "  ssh mini \"umask 077; mkdir -p ~/.config/mac-mini-watchdog; "
     "cat > ~/.config/mac-mini-watchdog/credentials.json\" <<EOF\n"
     '  {\"address\": \"you@gmail.com\", \"password\": \"$PW\"}\n'

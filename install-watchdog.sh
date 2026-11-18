@@ -84,9 +84,11 @@ else
       mini to mail from. 2-Step Verification must be on for *that* account:
         https://myaccount.google.com/apppasswords
    2. Write it to the mini. This prompt does not echo, and the password never
-      lands in your shell history or in a process argument list:
+      lands in your shell history or in a process argument list. The stty form
+      works in both zsh and bash -- "read -rs -p" does NOT, since macOS
+      defaults to zsh where -p means coprocess:
 
-        read -rs -p "app password: " PW && echo
+        printf 'app password: '; stty -echo; read -r PW; stty echo; printf '\\n'
         ssh $TARGET "umask 077; mkdir -p ~/.config/mac-mini-watchdog; \\
             cat > ~/.config/mac-mini-watchdog/credentials.json" <<JSON
         {"address": "you@gmail.com", "password": "\$PW"}
