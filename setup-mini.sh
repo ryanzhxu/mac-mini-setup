@@ -16,6 +16,7 @@ set -euo pipefail
 
 TARGET="${1:-}"
 HOSTNAME_WANTED="${2:-mac-mini}"
+PYTHON_WANTED="3.12"
 [ -n "$TARGET" ] || { echo "usage: $0 user@host [hostname]   e.g. $0 ryan@mac-mini.local"; exit 1; }
 REMOTE_USER="${TARGET%%@*}"
 
@@ -50,8 +51,15 @@ else
 fi
 
 say "2. Hostname"
-if sshq "scutil --get ComputerName" 2>/dev/null | grep -qx "$HOSTNAME_WANTED"; then
-    ok "already $HOSTNAME_WANTED"
+# Check all three names, not just ComputerName. Setting the Computer Name in the
+# Sharing pane sets ComputerName and LocalHostName but leaves HostName alone, so
+# testing one value reports success for a state the machine has not reached.
+NAMES_OK=1
+for key in ComputerName LocalHostName HostName; do
+    sshq "scutil --get $key" 2>/dev/null | grep -qx "$HOSTNAME_WANTED" || NAMES_OK=0
+done
+if [ "$NAMES_OK" = 1 ]; then
+    ok "already $HOSTNAME_WANTED (ComputerName, LocalHostName, HostName)"
 else
     ssht "sudo scutil --set ComputerName $HOSTNAME_WANTED && \
           sudo scutil --set LocalHostName $HOSTNAME_WANTED && \
@@ -101,16 +109,38 @@ else
     echo "   over screen sharing, and re-run this."
     exit 1
 fi
-if sshq "command -v brew >/dev/null 2>&1"; then
-    ok "homebrew $(sshq 'brew --version 2>/dev/null | head -1 | cut -d" " -f2')"
+ok "$(sshq 'git --version')"   # Command Line Tools already ship git; nothing to install
+# Deliberately no Homebrew. Homebrew 7.0.0 (2026-09-13) moved Intel Macs to
+# Tier 3, retired its Intel build machines, and its installer now refuses
+# x86_64 outright with no override flag -- it will drop Intel entirely in or
+# after 2027-09. This machine is Intel and will never be anything else. uv is a
+# single static binary that manages Python versions on its own, which is all a
+# box that only runs Python jobs actually needs. If something later needs a
+# native non-Python tool, add MacPorts then -- not speculatively now.
+UVENV='export PATH="$HOME/.local/bin:$PATH"'
+if sshq "$UVENV; command -v uv >/dev/null 2>&1"; then
+    ok "$(sshq "$UVENV; uv --version")"
 else
-    ssht "/bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
-    ok "homebrew installed"
+    sshq "curl -fsSL https://astral.sh/uv/install.sh | sh" >/dev/null 2>&1
+    sshq "$UVENV; command -v uv >/dev/null 2>&1" || { bad "uv install failed"; exit 1; }
+    ok "$(sshq "$UVENV; uv --version") installed"
 fi
-BREW='eval "$(/opt/homebrew/bin/brew shellenv 2>/dev/null || /usr/local/bin/brew shellenv)"'
-for pkg in git python@3.12; do
-    sshq "$BREW; brew list $pkg >/dev/null 2>&1" && ok "$pkg" || { sshq "$BREW; brew install $pkg"; ok "$pkg installed"; }
-done
+# Make uv visible to non-interactive SSH and to LaunchAgents, not just to a
+# login shell -- a scheduled job that cannot find uv fails silently.
+sshq "grep -q .local/bin ~/.zshenv 2>/dev/null || echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshenv"
+ok "~/.zshenv exports ~/.local/bin"
+# Do not gate this on `uv python list --only-installed` -- that also reports the
+# system interpreter CLT ships (3.9.6), so a presence check passes while the
+# wanted version is absent. `uv python install` is already idempotent, so just
+# run it and then prove the specific version resolves.
+sshq "$UVENV; uv python install $PYTHON_WANTED" >/dev/null 2>&1 || true
+PYPATH="$(sshq "$UVENV; uv python find $PYTHON_WANTED" 2>/dev/null || true)"
+if [ -n "$PYPATH" ]; then
+    ok "python $PYTHON_WANTED — $PYPATH"
+else
+    bad "python $PYTHON_WANTED not installed"
+    exit 1
+fi
 
 say "7. Keep it awake and tidy"
 sshq "mkdir -p ~/.jobstate" && ok "~/.jobstate created (shared heartbeat dir — see README)"

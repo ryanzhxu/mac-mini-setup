@@ -72,27 +72,41 @@ Open  → **System Preferences** (Monterey's name; not "System Settings").
     ```bash
     ping -c 3 mac-mini.local
     ```
-22. Install your key so you are not typing passwords:
+22. Give the mini its own key, then install it:
     ```bash
-    ssh-copy-id ryan@mac-mini.local
+    ssh-keygen -t ed25519 -f ~/.ssh/mini-ed25519 -C mac-mini -N ""
+    ssh-copy-id -i ~/.ssh/mini-ed25519.pub ryan@mac-mini.local
     ```
-23. Add a shortcut:
+    Answer the fingerprint prompt with the full word `yes`. One password prompt
+    — the last one you should ever see for SSH.
+23. Add the shortcut. **The host pattern must include `mac-mini.local`, not just
+    `mini`:** `setup-mini.sh` connects as `ryan@mac-mini.local`, and a block
+    matching only `mini` is silently skipped, falling back to your default keys
+    and prompting for a password on every one of the script's ~15 SSH calls.
     ```bash
-    cat >> ~/.ssh/config <<'EOF'
-
-    Host mini
-        HostName mac-mini.local
-        User ryan
-    EOF
+    printf '\nHost mini mac-mini.local mac-mini\n    HostName mac-mini.local\n    User ryan\n    IdentityFile ~/.ssh/mini-ed25519\n    IdentitiesOnly yes\n    ControlMaster auto\n    ControlPath ~/.ssh/cm-%%r@%%h:%%p\n    ControlPersist 10m\n' >> ~/.ssh/config
     ```
-24. Run the setup:
+    `ControlMaster` reuses one connection for the script's many calls instead of
+    re-handshaking each time. Don't use an indented `cat <<'EOF'` heredoc here —
+    a pasted indented `EOF` does not terminate it and your shell hangs.
+24. Install Command Line Tools, then run the setup:
     ```bash
+    ssh mini 'xcode-select --install'   # accept the GUI dialog over screen sharing
     cd ~/Developer/mac-mini-setup
     ./setup-mini.sh ryan@mac-mini.local
     ```
-    It verifies FileVault is off, sets the hostname, enables screen sharing,
-    configures power behaviour, checks automatic login, and installs the
-    developer baseline (command line tools, Homebrew, git, Python).
+    CLT takes ~1 GB and 10–20 minutes; wait for it to finish, or `uv` and the
+    Python install fail in confusing ways. Then the script verifies FileVault is
+    off, sets all three hostnames, enables screen sharing, configures power
+    behaviour, checks automatic login, installs `uv` plus Python, and creates
+    `~/.jobstate`. Expect ~2 `sudo` password prompts.
+
+    > **There is no Homebrew on this machine, and never will be.** Homebrew
+    > 7.0.0 (Sept 2026) moved Intel Macs to Tier 3, retired its Intel build
+    > machines, and its installer now refuses x86_64 outright with no override —
+    > it drops Intel entirely in or after Sept 2027. This Mac is Intel forever.
+    > So `git` comes from Command Line Tools and Python comes from `uv`. If
+    > something later needs a native non-Python tool, add MacPorts *then*.
 
 ---
 
@@ -111,11 +125,18 @@ want to find out now.
     the only thing that actually proves automatic login and the power
     settings, and it is better to learn it now than during a power cut:
     ```bash
-    ssh mini "sudo shutdown -r now"
-    sleep 90
-    ssh mini "uptime"
+    ssh -t mini "sudo shutdown -r now"
+    rm -f ~/.ssh/cm-*                    # drop the stale multiplexed socket
+    sleep 45
+    until ssh -o ConnectTimeout=5 mini "uptime"; do sleep 10; done
+    ssh mini 'stat -f "console owner: %Su" /dev/console'
     ```
-    If that last command answers, the machine is genuinely headless-ready.
+    **The last line is the one that matters.** `console owner: ryan` on a
+    freshly booted machine proves it reached a *logged-in session*, not just the
+    network — and a logged-in session is what LaunchAgents and browser
+    automation actually need. `uptime` answering only proves sshd came up, which
+    is equally true of a machine parked at the login window with every scheduled
+    job silently stopped.
 28. **Unplug the HDMI cable and the USB dongle.** Leave power connected.
 
 ---
@@ -123,11 +144,11 @@ want to find out now.
 ## Part 5 — Afterwards (optional, any time)
 
 - **Tailscale** — reach it from anywhere, and get a residential Canadian IP
-  on demand:
-  ```bash
-  ssh mini 'brew install --cask tailscale'
-  ssh -t mini 'sudo tailscale up --advertise-exit-node --ssh'
-  ```
+  on demand. **Not yet done, and the obvious command does not work:**
+  `brew install --cask tailscale` is impossible here (no Homebrew on Intel), so
+  it needs the standalone pkg, and Monterey support has to be verified first.
+  Design notes, including how this is reached from mainland China, are in
+  `~/Developer/personal-vpn/docs/home-network-access.md`.
 - **File sharing / Time Machine** — System Preferences → Sharing → File
   Sharing (over the LAN or Tailscale only; never port-forward SMB). One disk
   with no redundancy, so it is **not** a backup: never the only copy of
