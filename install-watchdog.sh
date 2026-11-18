@@ -67,24 +67,39 @@ ssh "$TARGET" "launchctl print gui/\$(id -u)/$LABEL >/dev/null 2>&1" \
     || { bad "LaunchAgent did not load"; exit 1; }
 
 say "3. Can it actually reach you?"
-if ssh "$TARGET" "security find-generic-password -s mac-mini-watchdog -w >/dev/null 2>&1"; then
-    ok "SMTP app password found in the login Keychain"
+CREDS='~/.config/mac-mini-watchdog/credentials.json'
+if ssh "$TARGET" "test -f $CREDS"; then
+    ok "credentials present"
     ssh "$TARGET" "/usr/bin/python3 ~/bin/watchdog.py --test-email" \
         && ok "test email sent — check your inbox" \
         || bad "test email FAILED (see above)"
 else
-    bad "NO SMTP PASSWORD YET — the watchdog cannot warn you about anything"
+    bad "NO CREDENTIALS YET — the watchdog cannot warn you about anything"
     cat <<EOF
    A watchdog that cannot send mail is worse than none: it looks installed.
-   Two steps, once:
+   Two steps, once. The file holds the address as well as the password, so no
+   mailbox is baked into this repo.
 
-   1. Create a Google app password (needs 2-Step Verification on):
+   1. Create a Google app password for whichever Gmail account you want the
+      mini to mail from. 2-Step Verification must be on for *that* account:
         https://myaccount.google.com/apppasswords
-   2. Store it on the mini:
-        ssh -t $TARGET "security add-generic-password \\
-            -s mac-mini-watchdog -a <your-gmail> -w '<16-char app password>'"
+   2. Write it to the mini. This prompt does not echo, and the password never
+      lands in your shell history or in a process argument list:
 
-   Then: ssh $TARGET '/usr/bin/python3 ~/bin/watchdog.py --test-email'
+        read -rs -p "app password: " PW && echo
+        ssh $TARGET "umask 077; mkdir -p ~/.config/mac-mini-watchdog; \\
+            cat > ~/.config/mac-mini-watchdog/credentials.json" <<JSON
+        {"address": "you@gmail.com", "password": "\$PW"}
+        JSON
+        unset PW
+
+   Then re-run this script, or just:
+        ssh $TARGET '/usr/bin/python3 ~/bin/watchdog.py --test-email'
+
+   Not the Keychain: it is locked for SSH sessions, so the credential could
+   only be set or tested from the GUI session. With automatic login and no
+   FileVault it also protects little -- /etc/kcpassword already holds a
+   reversible copy of the password that encrypts it.
 EOF
 fi
 

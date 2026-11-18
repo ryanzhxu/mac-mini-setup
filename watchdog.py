@@ -37,7 +37,6 @@ import json
 import os
 import smtplib
 import socket
-import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -62,9 +61,21 @@ REALERT_AFTER = 12 * 3600
 DIGEST_HOUR = int(os.environ.get("WATCHDOG_DIGEST_HOUR", "9"))
 DIGEST_EVERY = 23 * 3600
 
-KEYCHAIN_SERVICE = "mac-mini-watchdog"
-MAIL_TO = os.environ.get("WATCHDOG_MAIL_TO", "ryan.xu282@gmail.com")
-MAIL_FROM = os.environ.get("WATCHDOG_MAIL_FROM", MAIL_TO)
+# One mode-600 file is the single source of truth for both the address and the
+# password, so no mailbox is hardcoded here and this file stays safe to push.
+#
+# WHY NOT THE KEYCHAIN. The login Keychain is locked for SSH sessions
+# ("User interaction is not allowed"), so the credential could only ever be set
+# or tested from the GUI session -- on a machine whose whole operating model is
+# per-command SSH, and where a mute watchdog is the failure we are trying to
+# avoid. The security delta is also smaller than it appears: automatic login
+# keeps a reversible copy of the account password in /etc/kcpassword, and that
+# password is what encrypts the login Keychain, so with FileVault off anyone
+# holding this disk gets both. A 0600 file is honest about that rather than
+# pretending to a protection this configuration does not provide.
+CREDENTIALS_FILE = Path(os.environ.get(
+    "WATCHDOG_CREDENTIALS",
+    str(Path.home() / ".config" / "mac-mini-watchdog" / "credentials.json")))
 SMTP_HOST = os.environ.get("WATCHDOG_SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.environ.get("WATCHDOG_SMTP_PORT", "587"))
 
@@ -128,47 +139,65 @@ def save_alert_memory(memory):
     temporary.replace(ALERTS_FILE)  # atomic: a torn state file is a broken watchdog
 
 
-def smtp_password():
-    """Read the SMTP app password from the login Keychain.
+SETUP_HINT = (
+    "no credentials at %s. Create it with (password is not echoed, and never\n"
+    "appears in shell history or in an argument list):\n"
+    '  read -rs -p "app password: " PW && echo\n'
+    "  ssh mini \"umask 077; mkdir -p ~/.config/mac-mini-watchdog; "
+    "cat > ~/.config/mac-mini-watchdog/credentials.json\" <<EOF\n"
+    '  {\"address\": \"you@gmail.com\", \"password\": \"$PW\"}\n'
+    "  EOF\n"
+    "  unset PW" % CREDENTIALS_FILE
+)
 
-    Kept out of the filesystem on purpose. If it is missing the watchdog must
-    fail loudly rather than quietly stop being able to warn anyone.
+
+def smtp_identity():
+    """Return (address, password, problem) from the credentials file.
+
+    If this is missing or unusable the watchdog must fail loudly rather than
+    quietly stop being able to warn anyone -- a mute watchdog is worse than no
+    watchdog, because it looks like coverage.
     """
     try:
-        result = subprocess.run(
-            ["security", "find-generic-password",
-             "-s", KEYCHAIN_SERVICE, "-a", MAIL_FROM, "-w"],
-            capture_output=True, text=True, timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        return None, "could not run /usr/bin/security: %s" % error
-    if result.returncode != 0:
-        return None, (
-            "no Keychain item %r for account %r. Create one with:\n"
-            "  security add-generic-password -s %s -a %s -w '<gmail app password>'"
-            % (KEYCHAIN_SERVICE, MAIL_FROM, KEYCHAIN_SERVICE, MAIL_FROM)
-        )
-    return result.stdout.strip(), None
+        mode = CREDENTIALS_FILE.stat().st_mode
+    except OSError:
+        return None, None, SETUP_HINT
+    if mode & 0o077:
+        return None, None, (
+            "%s is mode %o; it holds a password and must not be readable by "
+            "anyone else. Fix with: chmod 600 %s"
+            % (CREDENTIALS_FILE, mode & 0o777, CREDENTIALS_FILE))
+    try:
+        data = json.loads(CREDENTIALS_FILE.read_text())
+        address = str(data["address"]).strip()
+        password = str(data["password"]).strip()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return None, None, ('%s is unusable (%s). It must be JSON: '
+                            '{"address": "...", "password": "..."}'
+                            % (CREDENTIALS_FILE, error))
+    if not address or not password:
+        return None, None, "%s has an empty address or password" % CREDENTIALS_FILE
+    return address, password, None
 
 
 def send(subject, body, dry_run=False):
     if dry_run:
         print("--- would send ---\nSubject: %s\n\n%s" % (subject, body))
         return True
-    password, problem = smtp_password()
+    address, password, problem = smtp_identity()
     if problem:
         log("CANNOT SEND MAIL: %s" % problem.splitlines()[0])
         print("cannot send mail: %s" % problem, file=sys.stderr)
         return False
     message = EmailMessage()
     message["Subject"] = subject
-    message["From"] = MAIL_FROM
-    message["To"] = MAIL_TO
+    message["From"] = address
+    message["To"] = os.environ.get("WATCHDOG_MAIL_TO", address)
     message.set_content(body)
     try:
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as smtp:
             smtp.starttls()
-            smtp.login(MAIL_FROM, password)
+            smtp.login(address, password)
             smtp.send_message(message)
     except Exception as error:                       # noqa: BLE001 - report anything
         log("CANNOT SEND MAIL: %s: %s" % (type(error).__name__, error))

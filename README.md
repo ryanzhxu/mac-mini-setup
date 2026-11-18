@@ -155,12 +155,33 @@ Installs `~/bin/watchdog.py` and `~/bin/jobstate.py`, plus an hourly
 LaunchAgent (`com.ryanxu.watchdog`). Then, once:
 
 29. Create a Google app password at <https://myaccount.google.com/apppasswords>
-    (needs 2-Step Verification enabled), and store it in the mini's Keychain:
+    for whichever Gmail account you want the mini to mail from — 2-Step
+    Verification must be on for *that* account — then write it to the mini.
+    The prompt does not echo, and the password never enters your shell history
+    or a process argument list:
     ```bash
-    ssh -t mini "security add-generic-password \
-        -s mac-mini-watchdog -a <your-gmail> -w '<16-char app password>'"
+    read -rs -p "app password: " PW && echo
+    ssh mini "umask 077; mkdir -p ~/.config/mac-mini-watchdog; \
+        cat > ~/.config/mac-mini-watchdog/credentials.json" <<JSON
+    {"address": "you@gmail.com", "password": "$PW"}
+    JSON
+    unset PW
+
     ssh mini '/usr/bin/python3 ~/bin/watchdog.py --test-email'
     ```
+    That file holds the **address as well as** the password, so it is both
+    sender and recipient and no email address lives in this repo. Changing
+    mailbox means rewriting one file — no code change, no redeploy. The
+    watchdog refuses to use it if its mode is readable by anyone else.
+
+    **Not the Keychain**, deliberately: the login Keychain is locked for SSH
+    sessions (`User interaction is not allowed`), so the credential could only
+    ever be set or tested from the GUI session — on a machine whose whole
+    operating model is per-command SSH. It also protects less than it appears
+    to here: automatic login keeps a reversible copy of the account password in
+    `/etc/kcpassword`, and that password is what encrypts the login Keychain,
+    so with FileVault off anyone holding this disk gets both.
+
     **Until this is done the watchdog is installed but mute**, which is the
     worst of the three states — it looks like coverage and provides none.
 
