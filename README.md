@@ -221,7 +221,7 @@ Two things to know when writing a plist:
 | State file unparseable | email. "Could not look" must never read as "all clear" |
 | **LaunchAgent installed but not loaded in launchctl** | **email — catches a job that never got the chance to write a state file at all** |
 | Problem resolved | email, so a vanishing alert is never ambiguous |
-| Nothing wrong | daily digest ~09:00 |
+| Nothing wrong | weekly digest ~09:00 Monday |
 
 That digest is the watchdog watching itself. It cannot alert on its own death,
 so the digest's **absence** is the signal: if it stops arriving, assume nothing

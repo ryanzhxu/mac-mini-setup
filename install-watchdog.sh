@@ -28,9 +28,9 @@ ok "$TARGET  (home: $REMOTE_HOME)"
 
 say "1. Install the scripts"
 ssh "$TARGET" "mkdir -p ~/bin ~/.jobstate ~/Library/Logs ~/Library/LaunchAgents"
-scp -q "$HERE/watchdog.py" "$HERE/jobstate.py" "$TARGET:bin/"
+scp -q "$HERE/watchdog.py" "$HERE/jobstate.py" "$HERE/status_email.py" "$TARGET:bin/"
 ssh "$TARGET" "chmod +x ~/bin/watchdog.py ~/bin/jobstate.py"
-ok "~/bin/watchdog.py and ~/bin/jobstate.py"
+ok "~/bin/watchdog.py, ~/bin/jobstate.py, and ~/bin/status_email.py"
 
 say "2. Install the hourly LaunchAgent"
 # Absolute paths and /usr/bin/python3 on purpose. launchd reads no shell
@@ -68,11 +68,17 @@ ssh "$TARGET" "launchctl print gui/\$(id -u)/$LABEL >/dev/null 2>&1" \
 
 say "3. Can it actually reach you?"
 CREDS='~/.config/mac-mini-watchdog/credentials.json'
+TESTED='~/.config/mac-mini-watchdog/.test-email-sent'
 if ssh "$TARGET" "test -f $CREDS"; then
     ok "credentials present"
-    ssh "$TARGET" "/usr/bin/python3 ~/bin/watchdog.py --test-email" \
-        && ok "test email sent — check your inbox" \
-        || bad "test email FAILED (see above)"
+    if ssh "$TARGET" "test -f $TESTED"; then
+        ok "mail path already verified — not re-sending on every redeploy"
+        echo "   (to re-check by hand: ssh $TARGET '/usr/bin/python3 ~/bin/watchdog.py --test-email')"
+    else
+        ssh "$TARGET" "/usr/bin/python3 ~/bin/watchdog.py --test-email" \
+            && { ok "test email sent — check your inbox"; ssh "$TARGET" "touch $TESTED"; } \
+            || bad "test email FAILED (see above)"
+    fi
 else
     bad "NO CREDENTIALS YET — the watchdog cannot warn you about anything"
     cat <<EOF
@@ -122,8 +128,9 @@ cat <<EOF
    Inspect:  ssh $TARGET '/usr/bin/python3 ~/bin/jobstate.py show'
    Logs:     ssh $TARGET 'tail -20 ~/Library/Logs/mac-mini-watchdog.log'
 
-   You should receive a daily digest around ${WATCHDOG_DIGEST_HOUR:-9}:00. That digest is the
-   watchdog watching itself: if it ever stops arriving, assume nothing is being
-   checked. Silence has to mean something.
+   You should receive a weekly digest around ${WATCHDOG_DIGEST_HOUR:-9}:00 on
+   Mondays (override the day with WATCHDOG_DIGEST_WEEKDAY, Monday=0). That
+   digest is the watchdog watching itself: if it ever stops arriving, assume
+   nothing is being checked. Silence has to mean something.
 EOF
 echo

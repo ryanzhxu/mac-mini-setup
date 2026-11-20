@@ -81,7 +81,7 @@ Proven end to end against the real mail path, not just unit-tested:
 | `--test-email` | sent |
 | Job backdated 4h past a 1h `max-age` | emailed *"no failure recorded either, so it likely DID NOT RUN"* |
 | Canary removed | emailed `1 recovered` |
-| `--digest-now` | emailed `daily status: all clear` |
+| `--digest-now` | emailed `weekly status: all clear` |
 
 **Outstanding: the app password used to prove this was exposed in a chat
 transcript and must be revoked and replaced.** Revoke at
@@ -107,9 +107,11 @@ run; failures counted and escalated only at 3 consecutive; **stale heartbeat
 emailed**, which is the fourth state; an unparseable state file treated as a
 problem rather than ignored; recoveries announced so a vanishing alert is never
 ambiguous; repeat alerts rate-limited to one per 12 h so a permanent failure
-cannot train Ryan to ignore it. A daily ~09:00 digest is the watchdog's own
-heartbeat — it cannot report its own death, so the digest's *absence* is the
-signal.
+cannot train Ryan to ignore it. A weekly ~09:00 Monday digest is the
+watchdog's own heartbeat — it cannot report its own death, so the digest's
+*absence* is the signal. (Changed from daily to weekly 2026-11-19, on Ryan's
+decision — daily was too noisy once the digest reported something to look at
+every time, not just "all clear".)
 
 Verified before deployment against a sandboxed `$HOME`: healthy job, stale job
 with no failure recorded (correctly reported as "likely DID NOT RUN"), malformed

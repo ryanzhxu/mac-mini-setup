@@ -18,8 +18,8 @@ DESIGN NOTES, in case a future reader wants to "simplify" one of these away:
   same as no alert.
 - A malformed or unreadable state file is an ALERT, never a shrug. "I could not
   look" must never produce the same output as "I looked and all is well."
-- There is a daily digest, which is the watchdog watching itself. If the
-  watchdog dies, no alert can ever fire -- so the *absence* of the daily email
+- There is a weekly digest, which is the watchdog watching itself. If the
+  watchdog dies, no alert can ever fire -- so the *absence* of the weekly email
   is the signal. Silence has to mean something, or it means nothing.
 
 Deliberately stdlib-only and run under /usr/bin/python3, so it keeps working if
@@ -46,8 +46,18 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
+import status_email as se
+
 STATE_DIR = Path.home() / ".jobstate"
 ALERTS_FILE = STATE_DIR / ".watchdog-alerts.json"
+# This machine's accent in the shared status-email format (see
+# status_email.py's header) -- distinct from hk-td-queue-watcher's #0f766e,
+# so the two are told apart in an inbox list.
+ACCENT = "#334155"
+DIGEST_FOOTER = (
+    "This digest is the watchdog's own heartbeat. If it stops arriving, "
+    "assume nothing is being checked -- that silence is the alert."
+)
 LOG_FILE = Path.home() / "Library" / "Logs" / "mac-mini-watchdog.log"
 LOG_MAX_BYTES = 1 << 20
 LOG_KEEP = 3
@@ -68,9 +78,13 @@ DISK_MIN_PERCENT = float(os.environ.get("WATCHDOG_DISK_MIN_PERCENT", "10"))
 FAILURE_THRESHOLD = 3
 # Minimum gap between repeat alerts for the same unresolved problem.
 REALERT_AFTER = 12 * 3600
-# Local hour for the daily digest, and the gap enforced between digests.
+# Local hour and weekday for the digest (Monday=0), and the gap enforced
+# between them. The gap is just under 7 days, same reasoning as a daily
+# digest's just-under-24h gap: this is checked hourly, so "under" leaves
+# room for the hourly run to land a little early without skipping a week.
 DIGEST_HOUR = int(os.environ.get("WATCHDOG_DIGEST_HOUR", "9"))
-DIGEST_EVERY = 23 * 3600
+DIGEST_WEEKDAY = int(os.environ.get("WATCHDOG_DIGEST_WEEKDAY", "0"))
+DIGEST_EVERY = 6 * 86400 + 23 * 3600
 
 # One mode-600 file is the single source of truth for both the address and the
 # password, so no mailbox is hardcoded here and this file stays safe to push.
@@ -123,6 +137,42 @@ def parse_time(value):
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return moment
+
+
+def _split_key(key):
+    """Split a problem key like "stale:hktd-check" into ("STALE", "hktd-check").
+
+    Every problem key already follows this prefix:name convention (used for
+    alert dedup); reusing it as the status-email pill/label means the two
+    representations of the same problem can never drift apart.
+    """
+    prefix, _, rest = key.partition(":")
+    return prefix.upper(), (rest or key)
+
+
+def _item_issue(key, detail):
+    """(CATEGORY, name, issue) for one problem row.
+
+    Most `detail` strings already start with "<name> — ..." (built that way
+    in assess()/host_health()), so prefixing the name again would show it
+    twice ("hktd-watcher — hktd-watcher — ..."). Strip it once here instead
+    of patching every call site that builds `detail`.
+    """
+    category, name = _split_key(key)
+    first = detail.splitlines()[0]
+    prefix = name + " — "
+    if first.startswith(prefix):
+        first = first[len(prefix):]
+    return category, name, first
+
+
+def _name_detail(combined):
+    """Split a pre-joined "name — detail" string back into (name, detail)
+    for a two-cell row. `healthy` entries are built as one string for the
+    plain-text body; the table needs the two halves separately so the name
+    can get cell 0's bold treatment and the detail cell 1's muted one."""
+    name, sep, detail = combined.partition(" — ")
+    return (name, detail) if sep else (combined,)
 
 
 def human(seconds):
@@ -192,7 +242,12 @@ def smtp_identity():
     return address, password, None
 
 
-def send(subject, body, dry_run=False):
+def send(subject, body, dry_run=False, html=None):
+    """Send `body` as plain text, with `html` (if given) as an alternative.
+
+    Purely additive: `body` is unchanged, so a client that ignores the HTML
+    part sees exactly what it always has.
+    """
     if dry_run:
         print("--- would send ---\nSubject: %s\n\n%s" % (subject, body))
         return True
@@ -206,6 +261,8 @@ def send(subject, body, dry_run=False):
     message["From"] = address
     message["To"] = os.environ.get("WATCHDOG_MAIL_TO", address)
     message.set_content(body)
+    if html:
+        message.add_alternative(html, subtype="html")
     try:
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as smtp:
             smtp.starttls()
@@ -235,18 +292,24 @@ def smart_status():
 
 
 def host_health():
-    """Check the machine itself, not the jobs. Returns (problems, summary).
+    """Check the machine itself, not the jobs. Returns (problems, summary, facts).
 
     The job checks above cannot see the box getting sick, and this one is a
     second-hand 2014 Mac with a single SSD of unknown age and no redundancy --
     everything depends on that one disk. A dying or full disk would otherwise
     show up only as every job failing at once, with no explanation.
+
+    `facts` is the same two readings in a structured form, for the digest's
+    metric tiles -- `summary` is pre-formatted prose, which a tile cannot use.
     """
-    problems, summary = [], []
+    problems, summary, facts = [], [], {}
 
     try:
         total, _used, free = shutil.disk_usage("/")
         percent = free / total * 100.0
+        facts["disk_percent"] = percent
+        facts["disk_free_gb"] = free / 1e9
+        facts["disk_total_gb"] = total / 1e9
         summary.append("disk: %.0f GB free of %.0f GB (%.1f%%)"
                        % (free / 1e9, total / 1e9, percent))
         if percent < DISK_MIN_PERCENT:
@@ -261,6 +324,7 @@ def host_health():
                          "cannot read disk usage for /: %s" % error))
 
     status = smart_status()
+    facts["smart"] = status
     if status is None:
         # Not alertable: an unavailable reading would otherwise fire hourly
         # forever. It still goes in the digest so it is never simply invisible.
@@ -274,7 +338,7 @@ def host_health():
                 "fault and there is no redundancy. Get data off it." % status,
             ))
 
-    return problems, summary
+    return problems, summary, facts
 
 
 def launchagent_health():
@@ -405,33 +469,50 @@ def main():
 
     jobs, unreadable = read_jobs()
     problems, healthy = assess(jobs, unreadable, now)
-    host_problems, host_summary = host_health()
+    host_problems, host_summary, host_facts = host_health()
     agent_problems, agent_summary = launchagent_health()
     problems = host_problems + agent_problems + problems   # machine, then agents, then jobs
     memory = load_alert_memory()
     alerts = memory.setdefault("alerts", {})
     sent_anything = False
+    timestamp = now.astimezone().strftime("%d %b %H:%M")
 
     # New or still-unresolved problems, rate-limited so a permanent failure does
     # not send 24 emails a day until it is filtered out of existence.
     current = dict(problems)
-    due = []
+    due = []  # (key, detail) actually due for alerting this run
     for key, detail in problems:
         previous = alerts.get(key)
         if previous is None:
-            due.append(detail)
+            due.append((key, detail))
         elif now.timestamp() - previous.get("last_sent", 0) > REALERT_AFTER:
-            due.append(detail + "\n      (still unresolved; first seen %s)"
+            due.append((key, detail + "\n      (still unresolved; first seen %s)"
                        % datetime.fromtimestamp(
                            previous.get("first_seen", now.timestamp())).strftime(
-                               "%Y-%m-%d %H:%M"))
+                               "%Y-%m-%d %H:%M")))
     if due:
         body = "Something on %s needs attention.\n\n" % HOST
-        body += "\n".join("  - " + d for d in due)
+        body += "\n".join("  - " + d for _, d in due)
         body += "\n\nChecked %d job state file%s in %s at %s.\n" % (
             len(jobs), "" if len(jobs) == 1 else "s", STATE_DIR, now.astimezone())
-        if send("[%s] %d problem%s" % (
-                HOST, len(due), "" if len(due) == 1 else "s"), body, dry_run):
+        headline = "%d problem%s" % (len(due), "" if len(due) == 1 else "s")
+        subject = "[%s] %s" % (HOST, headline)
+        html = se.render(se.StatusEmail(
+            service=HOST,
+            verdict="degraded",
+            headline=headline,
+            summary="Checked %d job%s in %s." % (
+                len(jobs), "" if len(jobs) == 1 else "s", STATE_DIR),
+            timestamp=timestamp,
+            table=se.Table(headers=("ITEM", "ISSUE"), rows=tuple(
+                se.Row(cells=(name, issue), pill=category)
+                for category, name, issue in
+                (_item_issue(key, detail) for key, detail in due))),
+            fold=("FULL TEXT", body),
+            footer="Sent by the mac-mini watchdog. See ~/Library/Logs/mac-mini-watchdog.log.",
+            accent=ACCENT,
+        ))
+        if send(subject, body, dry_run, html=html):
             sent_anything = True
             for key, _ in problems:
                 entry = alerts.setdefault(key, {"first_seen": now.timestamp()})
@@ -444,19 +525,35 @@ def main():
         body = "Resolved on %s:\n\n" % HOST
         body += "\n".join("  - " + key for key in recovered)
         body += "\n"
-        if send("[%s] %d recovered" % (HOST, len(recovered)), body, dry_run):
+        headline = "%d recovered" % len(recovered)
+        subject = "[%s] %s" % (HOST, headline)
+        html = se.render(se.StatusEmail(
+            service=HOST,
+            verdict="ok",
+            headline=headline,
+            summary="Previously-alerted problem%s cleared." % (
+                "" if len(recovered) == 1 else "s"),
+            timestamp=timestamp,
+            table=se.Table(headers=("ITEM",), rows=tuple(
+                se.Row(cells=(_split_key(key)[1],)) for key in recovered)),
+            fold=("FULL TEXT", body),
+            footer="Sent by the mac-mini watchdog. See ~/Library/Logs/mac-mini-watchdog.log.",
+            accent=ACCENT,
+        ))
+        if send(subject, body, dry_run, html=html):
             sent_anything = True
             for key in recovered:
                 alerts.pop(key, None)
 
-    # The daily digest: the watchdog proving it is itself alive. If this stops
-    # arriving, the watchdog is dead and no alert will ever fire again.
+    # The weekly digest: the watchdog proving it is itself alive. If this
+    # stops arriving, the watchdog is dead and no alert will ever fire again.
     last_digest = memory.get("last_digest", 0)
     force = "--digest-now" in sys.argv
     due_for_digest = (now.timestamp() - last_digest > DIGEST_EVERY
-                      and datetime.now().hour == DIGEST_HOUR)
+                      and datetime.now().hour == DIGEST_HOUR
+                      and datetime.now().weekday() == DIGEST_WEEKDAY)
     if force or due_for_digest:
-        lines = ["Daily status for %s — %s" % (HOST, now.astimezone().strftime("%Y-%m-%d %H:%M")), ""]
+        lines = ["Weekly status for %s — %s" % (HOST, now.astimezone().strftime("%Y-%m-%d %H:%M")), ""]
         lines += ["Host:"] + ["  " + s for s in host_summary] + [""]
         lines += ["LaunchAgents:"] + ["  " + s for s in agent_summary] + [""]
         if problems:
@@ -472,9 +569,49 @@ def main():
         lines += ["", "This digest is the watchdog's own heartbeat. If it stops",
                   "arriving, assume the watchdog is dead and nothing is being",
                   "checked -- that silence is the alert."]
-        if send("[%s] daily status: %s" % (
-                HOST, "%d problem(s)" % len(problems) if problems else "all clear"),
-                "\n".join(lines) + "\n", dry_run):
+        body = "\n".join(lines) + "\n"
+        headline = "%d problem%s" % (len(problems), "" if len(problems) == 1 else "s") \
+            if problems else "all clear"
+        subject = "[%s] weekly status: %s" % (HOST, headline)
+        # No `note` on any of these: a tile's coloured panel sizes to its own
+        # content, not its neighbours', so one tile with a third line and two
+        # without renders as three different-height boxes in the same row.
+        tiles = (
+            se.Tile(label="DISK FREE",
+                    value=("%.0f%%" % host_facts["disk_percent"])
+                    if "disk_percent" in host_facts else "?"),
+            se.Tile(label="SMART", value=host_facts.get("smart") or "unknown"),
+            se.Tile(label="JOBS HEALTHY", value="%d/%d" % (len(healthy), len(jobs))),
+        )
+        # Two cells per row, not one: a single wide cell always gets cell-0's
+        # bold/15px treatment, so every row looked identically bold with no
+        # way to tell name from detail at a glance. Name in cell 0 (bold),
+        # detail in cell 1 (smaller, muted) restores that hierarchy -- same
+        # split the alert email's ITEM/ISSUE table already uses.
+        #
+        # Pills share one colour per email (the verdict band), so only problem
+        # rows get one -- a healthy row tagged "OK" would render in the same
+        # amber/red as every problem, which reads backwards.
+        rows = tuple(
+            [se.Row(cells=_name_detail(h)) for h in healthy]
+            + [se.Row(cells=(name, issue), pill=category, emphasis=True)
+               for category, name, issue in
+               (_item_issue(key, detail) for key, detail in problems)]
+        )
+        html = se.render(se.StatusEmail(
+            service=HOST,
+            verdict="degraded" if problems else "ok",
+            headline=headline,
+            summary="%d of %d job%s healthy." % (
+                len(healthy), len(jobs), "" if len(jobs) == 1 else "s"),
+            timestamp=timestamp,
+            tiles=tiles,
+            table=se.Table(headers=(), rows=rows) if rows else None,
+            fold=("FULL TEXT", body),
+            footer=DIGEST_FOOTER,
+            accent=ACCENT,
+        ))
+        if send(subject, body, dry_run, html=html):
             sent_anything = True
             memory["last_digest"] = now.timestamp()
 
