@@ -1,0 +1,329 @@
+# Mac mini — setup status
+
+**Live status of the physical setup of the Mac mini home server.** Updated as
+setup progresses so any session (this one, `hk-td-queue-watcher`, future ones)
+can tell where things stand without re-deriving it.
+
+- **Work queue: `MAC-MINI-PROJECT-ROADMAP.md`** (here) — which projects move
+  onto the mini, in what order, and the evidence for why each one needs it.
+  Start there when picking up new work.
+- Runbook: `README.md` (here) (Parts 1–5)
+- Machine facts and the constraints behind the decisions: `CLAUDE.md` (here)
+- Longer reference: `MAC-MINI-HOME-SERVER.md` (here)
+
+**Last updated:** 2026-11-19
+
+---
+
+## Current state: machine setup COMPLETE and proven headless-ready
+
+**The reboot test passed 2026-11-17 22:56.** After `sudo shutdown -r now` the
+machine came back in under a minute with no human involvement, and critically
+`stat -f %Su /dev/console` returned `ryan` on a 24-second-old boot — it reached
+a **logged-in GUI session** by itself, not merely the network. That is the
+prerequisite for LaunchAgents running and for browser automation having a
+session to draw into. Steps 17 and 20 are proven, not assumed.
+
+Remaining: unplug the monitor, then the watchdog (see *Next work* below).
+
+| | |
+|---|---|
+| Hostname | `mac-mini` / `mac-mini.local` |
+| LAN IP | `192.168.1.168` (DHCP, WiFi) |
+| Account | `ryan` (note: MacBook's account is `ryan.xu` — they differ on purpose) |
+| macOS | 12.7.6, build 21H1320 — the final Monterey release |
+| Hardware | `Macmini7,1`, Late 2014, x86_64, 8 GB, 466 GB SSD (443 GB free) |
+| SSH from MacBook | `ssh mini` — key `~/.ssh/mini-ed25519`, no passphrase |
+
+### Done
+
+- [x] Part 1 — Setup Assistant: Apple ID skipped, Location Services off,
+      Analytics off, Siri off, **FileVault declined**
+- [x] macOS updated to 12.7.6 + Safari 17.6 (done before Part 2, so that the
+      Command Line Tools install wouldn't be invalidated by an OS update)
+- [x] Part 2 — Sharing: `ComputerName` = `mac-mini`, **Remote Login** on,
+      **Screen Sharing** on
+- [x] Part 2 — Users & Groups: **Automatic login = `ryan`** (verified:
+      `defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser`)
+- [x] Dedicated ed25519 key generated and installed; `Host mini` block added to
+      `~/.ssh/config` with `IdentitiesOnly yes`
+- [x] Passwordless SSH verified under `BatchMode=yes`
+
+- [x] Command Line Tools installed (~7.5 min) — `clang` 14.0.0, package
+      `com.apple.pkg.CLTools_Executables` 14.2.0.0.1.1668646533
+
+- [x] `./setup-mini.sh ryan@mac-mini.local` — clean run. `HostName` now set
+      (all three `scutil` names agree), `sleep 0` / `disksleep 0` /
+      `autorestart 1` / `womp 1`, `uv 0.13.9`, Python 3.12.16, `~/.jobstate`
+
+- [x] `HostName` fixed (folded into the `setup-mini.sh` patch)
+- [x] **Part 4 step 27: reboot test — PASSED.** Unattended return to a
+      logged-in console session; full audit in the log below.
+
+### Pending
+- [ ] Unplug HDMI + USB dongle
+
+## Watchdog — installed 2026-11-17, one step from live
+
+`./install-watchdog.sh` deployed `~/bin/watchdog.py` and `~/bin/jobstate.py`
+plus the hourly LaunchAgent `com.ryanxu.watchdog` (`runs = 1`, `last exit code
+= 0`, `run interval = 3600`, `RunAtLoad` confirmed firing). Logs to
+`~/Library/Logs/mac-mini-watchdog.log`, rotating at 1 MiB keeping 3.
+
+**LIVE as of 2026-11-17 23:31.** Mails from and to `ryanxu.dev@gmail.com` via
+`smtp.gmail.com:587`, credential in `~/.config/mac-mini-watchdog/credentials.json`
+(mode 600, holds both address and password; not the Keychain — see below).
+
+Proven end to end against the real mail path, not just unit-tested:
+
+| Rehearsal | Result |
+|---|---|
+| `--test-email` | sent |
+| Job backdated 4h past a 1h `max-age` | emailed *"no failure recorded either, so it likely DID NOT RUN"* |
+| Canary removed | emailed `1 recovered` |
+| `--digest-now` | emailed `daily status: all clear` |
+
+**Outstanding: the app password used to prove this was exposed in a chat
+transcript and must be revoked and replaced.** Revoke at
+<https://myaccount.google.com/apppasswords>, generate a new one, and write it
+without it passing through anything:
+
+```sh
+printf 'app password: '; stty -echo; read -r PW; stty echo; printf '\n'
+ssh mini "umask 077; cat > ~/.config/mac-mini-watchdog/credentials.json" <<JSON
+{"address": "ryanxu.dev@gmail.com", "password": "$PW"}
+JSON
+unset PW
+ssh mini '/usr/bin/python3 ~/bin/watchdog.py --test-email'
+```
+
+Note an app password grants **full mail access** to that account (IMAP read, not
+just SMTP send) — there is no send-only scope. Acceptable here because the mini
+has no inbound exposure, but it is a real secret. A throwaway sender-only
+account would be the tighter design if that ever matters.
+
+Behaviour, mapped to THE RULE's four states: silence + one log line for a clean
+run; failures counted and escalated only at 3 consecutive; **stale heartbeat
+emailed**, which is the fourth state; an unparseable state file treated as a
+problem rather than ignored; recoveries announced so a vanishing alert is never
+ambiguous; repeat alerts rate-limited to one per 12 h so a permanent failure
+cannot train Ryan to ignore it. A daily ~09:00 digest is the watchdog's own
+heartbeat — it cannot report its own death, so the digest's *absence* is the
+signal.
+
+Verified before deployment against a sandboxed `$HOME`: healthy job, stale job
+with no failure recorded (correctly reported as "likely DID NOT RUN"), malformed
+JSON, wrong-type JSON, below-threshold failures not alerting, at-threshold
+failures alerting, recovery, and the digest.
+
+### LaunchAgent auto-discovery — DONE 2026-11-19
+
+`watchdog.py` now also scans `~/Library/LaunchAgents/com.ryanxu.*.plist`
+against `launchctl` directly, independent of `~/.jobstate`. Closes the case
+where a job's LaunchAgent was never bootstrapped (or died after a crash) and
+so never got the chance to write a state file — previously indistinguishable
+from "that job doesn't exist yet." Redeployed via `./install-watchdog.sh`;
+confirmed 0 problems against the 4 agents currently installed.
+
+### External heartbeat to Oracle — DONE 2026-11-19
+
+Closes the one gap nothing above can see: the watchdog runs ON this box, so a
+power cut, dead NIC, or full disk kills the watchdog and its alert together.
+`oracle-heartbeat.sh` + a 5-minute LaunchAgent (`com.ryanxu.oracle-heartbeat`)
+pings `personal-vpn`'s Toronto Oracle box over a restricted SSH key; that box
+decides staleness and alerts via ntfy.sh — a different failure domain, so it
+can notice and alert even when the mini is fully dead. See README's "The one
+failure this watchdog still can't see" and `personal-vpn`'s
+`ansible/roles/heartbeat_receiver/`.
+
+Verified live end-to-end 2026-11-19: push arrives (Oracle-side timestamp
+updates), manual stale-injection triggers the ntfy alert, a fresh push clears
+it and fires a recovery notice. Subscribe at
+<https://ntfy.sh/mini-hb-2f2b1a626d714e07b03046c746ead68d>.
+
+**Known coupling:** the Oracle Toronto IP is ephemeral (`personal-vpn`'s
+burned-IP runbook rotates it on `terraform apply -replace`). If that happens,
+`oracle-heartbeat.sh`'s default host goes stale until
+`./install-oracle-heartbeat.sh` is re-run with the new IP.
+
+## Next work, in priority order
+
+1. **Store the SMTP app password** (above). Until then the watchdog is mute.
+2. **Tailscale** (README Part 5). Its documented install path
+   `brew install --cask tailscale` **cannot work** — no Homebrew on Intel. Needs
+   a standalone-pkg path, and Monterey support must be verified first. See
+   `~/Developer/personal-vpn/docs/home-network-access.md`.
+3. **Per-project provisioning**, from each project's own session —
+   `hk-td-queue-watcher/provision-mini.sh` first. Note the LaunchAgent `PATH`
+   convention above before writing any plist.
+
+---
+
+## Verified final state (post-reboot, 2026-11-17 22:56)
+
+| Setting | Value | Why it matters |
+|---|---|---|
+| `sleep` | `0` | a sleeping box runs no jobs |
+| `disksleep` | `0` | — |
+| `autorestart` | `1` | **restarts itself after a power cut** |
+| `womp` | `1` | wakes for network access |
+| `displaysleep` | `10` | irrelevant headless; harmless |
+| FileVault | Off | no pre-boot unlock screen to strand a headless box |
+| `autoLoginUser` | `ryan` | LaunchAgents need a logged-in session |
+| console owner | `ryan` | **confirmed post-reboot — the session really exists** |
+
+---
+
+## Conventions for per-project provisioning
+
+**Python lives under `uv`, not a package manager.** There is no Homebrew on this
+machine and there never will be (see below).
+
+```
+uv                 /Users/ryan/.local/bin/uv                     (0.13.9)
+python3.12         /Users/ryan/.local/share/uv/python/cpython-3.12-macos-x86_64-none/bin/python3.12
+git                /usr/bin/git                                  (2.37.1, from CLT)
+```
+
+**`~/.zshenv` exports `~/.local/bin`, but that does NOT help LaunchAgents.**
+launchd does not read shell profiles — it executes `ProgramArguments` directly
+with its own minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`). So:
+
+- `ssh mini 'uv run ...'` works (verified).
+- A LaunchAgent plist **must** use the absolute path `/Users/ryan/.local/bin/uv`,
+  or wrap the command as `zsh -lc '...'`.
+
+A plist that just says `uv` will fail with "no such file or directory" and, if
+nothing is watching, will fail *silently* — precisely the fourth state in THE
+RULE. Per-project provisioning scripts should assume absolute paths.
+
+## Known issues
+
+**BLOCKER: Homebrew cannot be installed on this machine, by design.** Homebrew
+7.0.0 (2026-09-13) demoted Intel Macs to Tier 3, Homebrew retired its Intel
+build machines in 2026-08, and `install.sh` now hard-aborts on x86_64 with
+`Homebrew on macOS is only supported on Apple Silicon processors!` — there is no
+override flag. Homebrew will remove the ability to run on Intel in or after
+2027-09. So `setup-mini.sh` step 6 and README Part 5's
+`brew install --cask tailscale` are both dead on this hardware. The failed run
+left nothing behind (no `/usr/local/Homebrew`, no `/opt/homebrew`).
+
+What Command Line Tools already provide, making most of step 6 unnecessary:
+
+| Tool | Version | Source |
+|---|---|---|
+| `git` | 2.37.1 (Apple Git-137.1) | CLT |
+| `python3` | 3.9.6 | CLT |
+| `node` | absent | — |
+
+**Resolved 2026-11-17:** `setup-mini.sh` step 6 now installs `uv` instead of
+Homebrew, reports the CLT-provided `git`, exports `~/.local/bin` in `~/.zshenv`
+so scheduled jobs can find `uv`, and installs Python 3.12 via `uv python
+install`. The `:53` hostname check now tests all three `scutil` names. Original
+reasoning below.
+
+Plan: drop the package manager; use `uv` for Python
+version management (single static binary, has x86_64 macOS builds, no ports
+tree). MacPorts is the fallback — it is what Homebrew now points Intel users to
+and still ships Monterey x86_64 binaries — but it wants `sudo` per install and a
+second tree to maintain, so add it only when something needs a non-Python native
+tool.
+
+**`setup-mini.sh:53` idempotency check is too narrow.** It tests only
+`ComputerName` and skips a block that sets three values, so because
+`ComputerName` was set by hand in the Sharing pane, `HostName` was never set —
+`hostname` still returns `Ryans-Mac-mini.local` while the script reports
+`✓ already mac-mini`. Cosmetic in effect, but the check reports success for a
+state it did not achieve. Fix pending Ryan's go-ahead.
+
+---
+
+## Constraints discovered during setup, for later sessions
+
+- **Monterey 12.7.6 is terminal.** Apple ended Monterey security support on
+  2024-09-16. No further macOS updates will ever arrive for this hardware
+  (Ventura dropped the 2014 mini). Reinforces the existing rule: LAN box only,
+  never used for browsing. Leave *Software Update → Advanced → Install Security
+  Responses and system files* ticked — XProtect definitions still ship and need
+  no reboot.
+- **Chrome 150 is the last Chrome version supporting Monterey.** This
+  permanently pins the browser version available for any browser automation on
+  this box — relevant to `hk-td-queue-watcher`. That project's own session owns
+  the decision; recorded here so it isn't discovered the hard way.
+- **WiFi latency to the mini is 33–117 ms with high variance** (ping, 2026-11-17),
+  normal for WiFi power saving but ~100× worse than ethernet. Fine for cron
+  jobs and SSH; worth remembering before blaming a job for being slow.
+- **The mini's HDMI needs the monitor's second HDMI input** in Ryan's setup —
+  the first port showed no signal. If a future session has someone reattach a
+  monitor and see a black screen, try the other input before suspecting the Mac.
+- **Account names differ by design:** MacBook is `ryan.xu`, mini is `ryan`.
+  Anything hardcoding `/Users/ryan.xu` will break on the mini. Both
+  `setup-mini.sh` and `hk-td-queue-watcher/provision-mini.sh` are already
+  username-agnostic (`$HOME`, `$REPO`, derived `REMOTE_USER`); keep it that way.
+
+---
+
+## What this machine can and cannot do
+
+Asked and answered 2026-11-17, recorded so it isn't re-litigated:
+
+- **Remote access into the home: yes — Tailscale.** Note this is a *different
+  thing* from `personal-vpn`. That project is an **egress** VPN (be in China,
+  exit in Canada). This is **remote access** (reach a specific machine). The mini
+  on a tailnet gets a stable `100.x` address with no port forwarding, no DDNS,
+  and works behind CGNAT. `--advertise-exit-node` additionally makes it a
+  residential-Canadian-IP egress — the capability the Oracle boxes structurally
+  cannot provide, and the whole reason `hk-td-queue-watcher` needs this machine.
+- **Reaching the SSD from outside: yes**, over Tailscale — `scp`/`rsync`/`sftp`,
+  or SMB File Sharing mounted over the tailnet. Never port-forward SMB. Standing
+  caveat: one disk, no redundancy; storage, not backup; never the only copy.
+- **Never port-forward SSH to this box.** Monterey is past security support.
+  Tailscale only.
+- **ML training: no.** i5-4278U is 2 cores / 4 threads (Haswell, 2014), 8 GB
+  soldered, integrated Iris 5100. No CUDA, and PyTorch's MPS backend requires
+  Apple Silicon, so Intel integrated graphics get nothing — CPU-only on 2 cores.
+  PyTorch also stopped shipping macOS x86_64 wheels after 2.2, so the software
+  support is lapsing too. Small quantized inference (1–3B Q4, llama.cpp) is
+  technically possible at a few tokens/sec; training or fine-tuning is not
+  realistic. The MacBook (M4 Pro, 24 GB unified, MLX) is better on every axis.
+- **Pooling the mini's RAM/CPU into the MacBook: not possible.** 8 GB + 24 GB
+  does not become 32 GB. RAM is ~80 ns away over a memory bus; the mini measured
+  33–117 **ms** away over WiFi — a factor of roughly a million. The mini is also
+  slower per-core than an M4 Pro, so offloading compute to it makes work slower,
+  not faster. What works is moving *whole workloads* where always-on matters and
+  latency doesn't. Restating the project premise: the mini doesn't make the
+  laptop bigger, it makes the laptop **closable**.
+- **Reaching home from mainland China: yes, but layered.** Tailscale's control
+  plane and DERP relays are unreliable behind the GFW, and bare WireGuard
+  handshakes are fingerprintable and blocked — the same wall `personal-vpn`'s
+  IKEv2 experiment hit. The working shape stacks the existing transport:
+  `China client → sing-box/REALITY (TCP 443) → Oracle → Tailscale → mini`.
+  Bring up REALITY first; Tailscale rides inside it, so the GFW only sees
+  REALITY traffic, which is already proven to pass. Costs: two tunnels of
+  latency on a ~200 ms baseline, and if the Oracle IP is burned the route home
+  dies with it (covered by that repo's `apply -replace` runbook). **Design and
+  implementation belong in `personal-vpn`'s own session, not this repo.**
+
+## Log
+
+**2026-11-17** — Unboxed and powered on. No video at first: wrong monitor input,
+resolved by using the monitor's second HDMI port. Setup Assistant completed with
+FileVault declined and no Apple ID. Updated to 12.7.6 before configuring
+anything, to avoid the OS update invalidating Command Line Tools later. Sharing
+and automatic login set. Dedicated ed25519 key installed, passwordless SSH
+confirmed, machine state audited. CLT install started.
+
+**2026-11-17 (cont.)** — CLT installed in ~7.5 min. Homebrew install failed:
+its installer now refuses Intel outright. Patched `setup-mini.sh` to drop
+Homebrew for `uv`, and to check all three hostname values instead of one. Also
+found a flood of SSH password prompts during the first run — cause was the
+`~/.ssh/config` block matching only `Host mini` while the script connects as
+`ryan@mac-mini.local`, so SSH ignored the block, fell back to `id_rsa`, and
+re-authenticated on every call. Fixed by broadening the host pattern and adding
+`ControlMaster`/`ControlPersist`. Second run clean. Caught one more lying check:
+`uv python list --only-installed` also reports CLT's system Python 3.9.6, so the
+3.12 install was skipped while the script reported success — replaced with an
+unconditional idempotent install plus a `uv python find 3.12` proof.
+
+**2026-11-17 22:56** — **Reboot test passed.** Machine returned unattended with
+`console owner: ryan` on a 24-second-old boot. Machine setup is complete.

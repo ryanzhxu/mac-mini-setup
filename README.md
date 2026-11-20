@@ -219,6 +219,7 @@ Two things to know when writing a plist:
 | Ran, failed ≥3 times consecutively | email, then at most one repeat per 12h |
 | **Did not run at all** | **email — stale heartbeat, the state nothing else catches** |
 | State file unparseable | email. "Could not look" must never read as "all clear" |
+| **LaunchAgent installed but not loaded in launchctl** | **email — catches a job that never got the chance to write a state file at all** |
 | Problem resolved | email, so a vanishing alert is never ambiguous |
 | Nothing wrong | daily digest ~09:00 |
 
@@ -231,6 +232,43 @@ ssh mini '/usr/bin/python3 ~/bin/jobstate.py show'          # every job's state
 ssh mini '/usr/bin/python3 ~/bin/watchdog.py --dry-run'     # what it would send
 ssh mini 'tail -20 ~/Library/Logs/mac-mini-watchdog.log'
 ```
+
+### The one failure this watchdog still can't see: itself dying with the box
+
+Everything above runs ON the mini. A power cut, a dead NIC, or a full boot
+disk kills the watchdog and whatever alert it would have sent, together —
+nothing on this machine can report "this machine is down," because the thing
+that would report it is exactly what's down.
+
+```bash
+./install-oracle-heartbeat.sh ryan@mac-mini.local
+```
+
+Installs `~/bin/oracle-heartbeat.sh` and a 5-minute LaunchAgent
+(`com.ryanxu.oracle-heartbeat`) that pings an Oracle Cloud box (the
+`personal-vpn` project's Toronto instance — a different failure domain,
+independent power/network/provider) over SSH. That box, **not the mini**,
+decides whether the ping is late and pushes a notification via ntfy.sh if so
+— deciding here would be useless, since "here" is exactly what might be dead.
+The SSH key used is restricted server-side (`authorized_keys` `command=`) to
+running exactly one thing — it cannot get a shell even if it leaked.
+
+The receiver and its staleness check are provisioned from `personal-vpn`'s
+own repo (`ansible/heartbeat-receiver.yml`, `ansible/roles/heartbeat_receiver/`),
+not here — mirroring how `hk-td-queue-watcher/provision-mini.sh` lives in
+*its* own repo rather than in this one.
+
+- **Subscribe to alerts:** <https://ntfy.sh/mini-hb-2f2b1a626d714e07b03046c746ead68d>
+  (web, or the ntfy app). This is a separate channel from the watchdog's
+  email — on purpose, since email delivery is one more thing that could be
+  broken on a dead box.
+- **Local visibility:** the pusher also calls `jobstate.py`, so a push failing
+  for a mini-side reason (bad key, local network blip) shows up as job
+  `oracle-heartbeat` in the normal hourly digest — a different, useful signal
+  from Oracle's "total silence" alert.
+- **The Oracle IP is ephemeral** (`personal-vpn`'s burned-IP runbook rotates
+  it). If that happens: update `ORACLE_HEARTBEAT_HOST` in
+  `oracle-heartbeat.sh`, then re-run the install script.
 
 ---
 
@@ -249,5 +287,5 @@ ssh mini 'tail -20 ~/Library/Logs/mac-mini-watchdog.log'
 - **Per-project provisioning** — each project brings its own, e.g.
   `hk-td-queue-watcher/provision-mini.sh`.
 
-See `CLAUDE.md` here, and `~/Developer/MAC-MINI-HOME-SERVER.md` for the
+See `CLAUDE.md` here, and `MAC-MINI-HOME-SERVER.md` here for the
 longer reference.

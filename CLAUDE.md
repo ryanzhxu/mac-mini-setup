@@ -68,11 +68,22 @@ states, and the fourth is the one everyone forgets:
 
 Shared convention: every job writes `~/.jobstate/<name>.json` with
 `last_success`, `last_failure`, `consecutive_failures`, `note`. One hourly
-watchdog reads them all and emails if any heartbeat is stale.
+watchdog reads them all and emails if any heartbeat is stale. It also scans
+`~/Library/LaunchAgents/com.ryanxu.*.plist` against `launchctl` directly, so a
+job that was never bootstrapped — and so never got the chance to write a
+state file at all — doesn't read as "doesn't exist yet."
 
 Also: deduplicate notifications (a permanent failure must send a few emails,
 not one per run), rotate logs, and **never let "could not look" produce the
 same output as "looked and found nothing."**
+
+**The watchdog itself runs on this box, so it shares the box's fate** — a
+power cut or dead NIC silences the watchdog and its alert together. That one
+gap is closed from outside: `oracle-heartbeat.sh` pings an independent Oracle
+Cloud box every 5 minutes, and *that* box — a different failure domain —
+alerts via ntfy.sh if the ping goes stale. See `README.md` here ("the one
+failure this watchdog still can't see") and `personal-vpn`'s
+`ansible/roles/heartbeat_receiver/`.
 
 ## Working with it
 
@@ -88,12 +99,12 @@ ssh mini "tail -40 some.log"
 
 ## See also
 
-- `~/Developer/MAC-MINI-PROJECT-ROADMAP.md` — **the work queue.** Which projects
+- `MAC-MINI-PROJECT-ROADMAP.md` (here) — **the work queue.** Which projects
   move onto the mini, in what order, the quoted evidence for why each needs it,
   and which ones were evaluated and rejected.
-- `~/Developer/MAC-MINI-SETUP-STATUS.md` — machine state, and the conventions
+- `MAC-MINI-SETUP-STATUS.md` (here) — machine state, and the conventions
   per-project provisioning must honour.
-- `~/Developer/MAC-MINI-HOME-SERVER.md` — the longer reference: services to
+- `MAC-MINI-HOME-SERVER.md` (here) — the longer reference: services to
   run, Tailscale, SMB/Time Machine, what not to put on it.
 - `~/Developer/ORACLE-CLOUD-ACCOUNTS.md` — cloud capacity, for the things
   that *can* live off-premises.

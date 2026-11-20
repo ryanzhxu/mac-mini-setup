@@ -35,6 +35,7 @@ Usage:
 
 import json
 import os
+import plistlib
 import shutil
 import smtplib
 import socket
@@ -50,6 +51,10 @@ ALERTS_FILE = STATE_DIR / ".watchdog-alerts.json"
 LOG_FILE = Path.home() / "Library" / "Logs" / "mac-mini-watchdog.log"
 LOG_MAX_BYTES = 1 << 20
 LOG_KEEP = 3
+# Only our own provisioned agents use this prefix (see mac-mini-setup/README.md),
+# so this never trips on an unrelated LaunchAgent some other software installs.
+LAUNCHAGENT_DIR = Path.home() / "Library" / "LaunchAgents"
+LAUNCHAGENT_PREFIX = "com.ryanxu."
 
 # A job that has not succeeded in this long is considered stale, unless its own
 # state file overrides it with "max_age_seconds".
@@ -272,6 +277,48 @@ def host_health():
     return problems, summary
 
 
+def launchagent_health():
+    """Check that every LaunchAgent we installed is actually loaded.
+
+    jobstate.py only ever tells you about a job that got the chance to run.
+    A LaunchAgent that was never bootstrapped, or that launchd unloaded after
+    a crash, never gets that chance -- so it looks exactly like "no job
+    exists yet" unless something checks launchd directly, independent of
+    whatever the job itself may or may not have written. This is that check.
+
+    Returns (problems, summary) in the same shape as host_health().
+    """
+    problems, summary = [], []
+    if not LAUNCHAGENT_DIR.is_dir():
+        return problems, summary
+
+    for path in sorted(LAUNCHAGENT_DIR.glob(LAUNCHAGENT_PREFIX + "*.plist")):
+        try:
+            with path.open("rb") as handle:
+                label = plistlib.load(handle).get("Label", path.stem)
+        except (OSError, ValueError) as error:
+            problems.append(("launchagent:" + path.stem,
+                             "%s — plist cannot be parsed: %s" % (path.name, error)))
+            continue
+        try:
+            result = subprocess.run(
+                ["launchctl", "print", "gui/%d/%s" % (os.getuid(), label)],
+                capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            # Not alertable: we could not even ask the question. Same spirit
+            # as the unreadable-SMART-status case -- report it, don't alert
+            # hourly on something that may be a transient launchctl hiccup.
+            summary.append("%s: could not check launchctl (%s)" % (label, error))
+            continue
+        if result.returncode == 0:
+            summary.append("%s: loaded" % label)
+        else:
+            problems.append(("launchagent:" + label,
+                             "%s — plist is installed at %s but NOT loaded in "
+                             "launchctl; it will never run" % (label, path)))
+    return problems, summary
+
+
 def read_jobs():
     """Return (jobs, unreadable). Unreadable files are problems, not absences."""
     jobs, unreadable = [], []
@@ -359,7 +406,8 @@ def main():
     jobs, unreadable = read_jobs()
     problems, healthy = assess(jobs, unreadable, now)
     host_problems, host_summary = host_health()
-    problems = host_problems + problems   # the machine comes before its jobs
+    agent_problems, agent_summary = launchagent_health()
+    problems = host_problems + agent_problems + problems   # machine, then agents, then jobs
     memory = load_alert_memory()
     alerts = memory.setdefault("alerts", {})
     sent_anything = False
@@ -410,6 +458,7 @@ def main():
     if force or due_for_digest:
         lines = ["Daily status for %s — %s" % (HOST, now.astimezone().strftime("%Y-%m-%d %H:%M")), ""]
         lines += ["Host:"] + ["  " + s for s in host_summary] + [""]
+        lines += ["LaunchAgents:"] + ["  " + s for s in agent_summary] + [""]
         if problems:
             lines.append("PROBLEMS (%d):" % len(problems))
             lines += ["  - " + d for _, d in problems]
