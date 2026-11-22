@@ -11,7 +11,7 @@ can tell where things stand without re-deriving it.
 - Machine facts and the constraints behind the decisions: `CLAUDE.md` (here)
 - Longer reference: `MAC-MINI-HOME-SERVER.md` (here)
 
-**Last updated:** 2026-11-19
+**Last updated:** 2026-11-21
 
 ---
 
@@ -24,7 +24,8 @@ a **logged-in GUI session** by itself, not merely the network. That is the
 prerequisite for LaunchAgents running and for browser automation having a
 session to draw into. Steps 17 and 20 are proven, not assumed.
 
-Remaining: unplug the monitor, then the watchdog (see *Next work* below).
+Remaining: unplug the monitor. The watchdog has been live since 2026-11-17
+23:31 and is now carrying six jobs — see the table under *Next work* below.
 
 | | |
 |---|---|
@@ -63,7 +64,7 @@ Remaining: unplug the monitor, then the watchdog (see *Next work* below).
 ### Pending
 - [ ] Unplug HDMI + USB dongle
 
-## Watchdog — installed 2026-11-17, one step from live
+## Watchdog — LIVE since 2026-11-17 23:31
 
 `./install-watchdog.sh` deployed `~/bin/watchdog.py` and `~/bin/jobstate.py`
 plus the hourly LaunchAgent `com.ryanxu.watchdog` (`runs = 1`, `last exit code
@@ -148,16 +149,42 @@ burned-IP runbook rotates it on `terraform apply -replace`). If that happens,
 `oracle-heartbeat.sh`'s default host goes stale until
 `./install-oracle-heartbeat.sh` is re-run with the new IP.
 
+## Tailscale — confirmed LIVE 2026-11-21
+
+The mini is on the tailnet as `mac-mini.tail063904.ts.net` (`100.75.110.67`).
+Verified today from a MacBook joining the same tailnet for the first time:
+`ping mac-mini.tail063904.ts.net` and `ssh ryan@mac-mini.tail063904.ts.net`
+both succeed over Tailscale, independent of LAN/mDNS. (How it originally got
+installed on the mini — given the `brew`-on-Intel blocker noted below — isn't
+recorded; it predates this confirmation.) `~/Developer/personal-vpn` has the
+full remote-access design in `docs/home-network-access.md`; that doc's
+"not built" status line is now out of date for Capability 1.
+
 ## Next work, in priority order
 
-1. **Store the SMTP app password** (above). Until then the watchdog is mute.
-2. **Tailscale** (README Part 5). Its documented install path
-   `brew install --cask tailscale` **cannot work** — no Homebrew on Intel. Needs
-   a standalone-pkg path, and Monterey support must be verified first. See
-   `~/Developer/personal-vpn/docs/home-network-access.md`.
-3. **Per-project provisioning**, from each project's own session —
-   `hk-td-queue-watcher/provision-mini.sh` first. Note the LaunchAgent `PATH`
-   convention above before writing any plist.
+1. ~~**Store the SMTP app password.** Until then the watchdog is mute.~~
+   **Done, and this line was stale.** `~/.config/mac-mini-watchdog/credentials.json`
+   exists, mode `600`, dated 2026-11-17 23:31. Verified 2026-11-21 by calling
+   `read_jobs()` and `launchagent_health()` directly: both return empty
+   problem lists, so the watchdog reads all five job state files, sees all six
+   LaunchAgents as loaded, and is not mute.
+2. **Per-project provisioning**, from each project's own session.
+   `hk-td-queue-watcher` and `domain-tools` are both done; the roadmap lists
+   what remains. Note the LaunchAgent `PATH` convention above before writing
+   any plist.
+
+### Jobs installed on the box (as of 2026-11-21)
+
+All confirmed `loaded`, all reporting to `~/.jobstate/`:
+
+| Label | Cadence | `--max-age` | Project |
+|---|---|---|---|
+| `com.ryanxu.watchdog` | hourly | — | `mac-mini-setup` |
+| `com.ryanxu.oracle-heartbeat` | 5 min | 1800 | `mac-mini-setup` |
+| `com.ryanxu.hktd-check` | 20 min | 1800 | `hk-td-queue-watcher` |
+| `com.ryanxu.hktd-watcher` | daily | 100000 | `hk-td-queue-watcher` |
+| `com.ryanxu.hktd-report` | daily | 100000 | `hk-td-queue-watcher` |
+| `com.ryanxu.domainwatch` | daily 08:15 | 108000 | `domain-tools` |
 
 ---
 
@@ -329,3 +356,37 @@ unconditional idempotent install plus a `uv python find 3.12` proof.
 
 **2026-11-17 22:56** — **Reboot test passed.** Machine returned unattended with
 `console owner: ryan` on a 24-second-old boot. Machine setup is complete.
+
+**2026-11-21** — Tailscale confirmed live on the mini. A MacBook joining the
+same tailnet for the first time reached it at `mac-mini.tail063904.ts.net`
+(ping + SSH both verified). Separately, that MacBook's own Tailscale install
+hit a real bug (standalone-pkg build's `tssentineld` helper daemon never
+registered with macOS Background Task Management, even after a full
+`sfltool resetbtm`); switching to the Mac App Store build of Tailscale on the
+MacBook resolved it. Worth knowing if the mini's own Tailscale ever needs
+reinstalling.
+
+**2026-11-21 (cont.)** — **`domain-tools` provisioned and live.**
+`com.ryanxu.domainwatch`, daily 08:15, notify-only. Second per-project
+migration onto the box, and the first that was never in the roadmap — see
+"Unplanned arrivals" there for why it qualified.
+
+Three things it proved about this machine, beyond its own job:
+
+- **The watchdog is not mute.** The "store the SMTP app password" item above
+  had been stale since 2026-11-17: the credentials file was already in place.
+  Confirmed by importing `watchdog.py` and calling `read_jobs()` and
+  `launchagent_health()` directly — all five state files read, all six
+  LaunchAgents seen as loaded, both problem lists empty.
+- **Cloudflare blocks `urllib`'s default User-Agent on `api.resend.com`,**
+  403 with `error code: 1010` in a response body that `HTTPError`'s string
+  throws away. The first live run checked all 23 domains correctly and then
+  could not email, reporting only "403 Forbidden". Any stdlib-only job here
+  that mails via Resend must set `User-Agent` explicitly; `hk-td` is immune
+  only because it uses `requests`.
+- **A stdlib-only job avoids the plist path trap entirely.** No venv, no
+  `uv`, `ProgramArguments` points at a shell script and the script calls
+  `/usr/bin/python3`. Contract 2 in the roadmap stops being a risk rather
+  than being carefully obeyed. Worth preferring where a project's
+  dependencies allow it — this one needed nothing beyond the standard
+  library and `/usr/bin/whois`.

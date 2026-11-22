@@ -87,9 +87,16 @@ failure this watchdog still can't see") and `personal-vpn`'s
 
 ## Working with it
 
-It is a **runtime, not a workstation**. Develop on the MacBook; git is the
-bridge; the mini pulls. Claude normally runs on the MacBook and reaches the
-mini per-command over SSH. Installing Claude Code *on* the mini is a last
+It is a **runtime, not a workstation**. Develop on the MacBook; the mini
+receives. Claude normally runs on the MacBook and reaches the mini
+per-command over SSH.
+
+**The transport is rsync, not git** — `hk-td-queue-watcher/sync-to-mini.sh`
+and `domain-tools/sync-to-mini.sh` both push from the MacBook, excluding
+host-specific files (`.env`, state, logs). Earlier wording here said "git is
+the bridge; the mini pulls", which no project on the box has ever done.
+Consequence worth knowing: nothing here can be restored from a remote, and a
+push is a one-way overwrite, so the MacBook's copy is the only backup. Installing Claude Code *on* the mini is a last
 resort for problems that only reproduce there.
 
 ```bash

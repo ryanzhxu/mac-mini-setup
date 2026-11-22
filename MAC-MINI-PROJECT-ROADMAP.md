@@ -4,10 +4,15 @@
 exactly why each project needs it.** Written 2026-11-17, immediately after the
 machine itself was finished and proven.
 
-Nothing in this document has been built. It is a work queue: pick the next
-unstarted item, open that project's own session, and work it. Every migration
-belongs in the target project's repo — `mac-mini-setup` provisions the machine
-and owns nothing application-specific.
+It is a work queue: pick the next unstarted item, open that project's own
+session, and work it. Every migration belongs in the target project's repo —
+`mac-mini-setup` provisions the machine and owns nothing application-specific.
+
+**Progress, 2026-11-21:** item 1 (`hk-td-queue-watcher`) is on the box, and
+`domain-tools` arrived without ever appearing in this queue — see "Unplanned
+arrivals" at the end. Items 2–4 are unstarted. The authoritative list of what
+is actually installed is the jobs table in `MAC-MINI-SETUP-STATUS.md`, not
+this file.
 
 - Machine state and conventions: `MAC-MINI-SETUP-STATUS.md` (here)
 - Machine rationale and THE RULE: `CLAUDE.md` (here)
@@ -471,3 +476,60 @@ per-project provisioning*. The two mistakes it exists to prevent:
 1. A plist that says `uv` instead of an absolute path — fails **silently**.
 2. A job that never calls `jobstate.py`, or calls it without `--max-age` —
    invisible to the watchdog, which is the whole point of the machine.
+
+---
+
+## Unplanned arrivals
+
+Things that ended up on the box without going through the queue above. Logged
+here so the roadmap does not quietly become fiction.
+
+### `domain-tools` — migrated 2026-11-21
+
+Never evaluated in this document, not even in "Evaluated and *not*
+recommended". It arrived from a `personal-site` session that started as a
+docs-consolidation task, found a dead hourly LaunchAgent on the MacBook, and
+followed it here.
+
+**Why it qualifies for the box:** it does not, on the stated rule. Nothing
+about checking RDAP and whois needs a residential IP, and the job would run
+perfectly well on Oracle. It is here for the *secondary* reason the machine
+exists — a 24/7 cron host that is not the laptop — plus one real constraint:
+its predecessor notified via `osascript display notification`, a macOS GUI
+toast. That is why it was moved rather than rewritten as a Worker.
+
+**What it is:** `com.ryanxu.domainwatch`, daily 08:15, 23 domains, notify-only.
+Emails on availability changes, expiry thresholds at 90/30/7 days, and
+repeated inability to check. Stdlib-only Python on `/usr/bin/python3` — no
+venv and no `uv`, which sidesteps the absolute-path plist trap entirely.
+85 unit tests, `provision-mini.sh` runs them before installing anything.
+
+**What the migration taught the machine:**
+
+1. **Cloudflare blocks `urllib`'s default User-Agent on `api.resend.com`**,
+   returning 403 with `error code: 1010` in a body that `HTTPError`'s string
+   discards. `hk-td-queue-watcher` never hit this because it sends via
+   `requests`. Any stdlib-only job on this box that emails through Resend must
+   set `User-Agent` explicitly.
+2. **`RESEND_FROM` is per-job, not shared.** Copying hk-td's whole `.env` to
+   avoid re-entering the API key made domain alerts arrive branded as the
+   driving-test watcher. The key is shared infrastructure; the sender is
+   identity. `ryanxu.dev` is verified at the domain level in Resend, so any
+   local part sends.
+3. **Write state only after a successful send.** Otherwise a failed email is
+   recorded as delivered and the alert is lost silently — which is this
+   machine's whole anti-goal.
+
+### Sync method: rsync, not git
+
+`CLAUDE.md` here says "git is the bridge; the mini pulls". **Neither project
+actually does that.** `hk-td-queue-watcher/sync-to-mini.sh` and
+`domain-tools/sync-to-mini.sh` both rsync-push from the MacBook, excluding
+host-specific files (`.env`, state, logs). `domain-tools` has no git remote at
+all.
+
+The practical difference matters: nothing on the mini can be restored from a
+remote, and an rsync push is a one-way overwrite. If the MacBook's copy is
+lost, the mini's copy is the only one. Worth resolving — either give these
+repos remotes and switch to pull, or amend `CLAUDE.md` to describe the rsync
+reality.
