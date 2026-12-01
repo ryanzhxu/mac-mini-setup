@@ -46,14 +46,10 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
-import status_email as se
+import monitor_email as me
 
 STATE_DIR = Path.home() / ".jobstate"
 ALERTS_FILE = STATE_DIR / ".watchdog-alerts.json"
-# This machine's accent in the shared status-email format (see
-# status_email.py's header) -- distinct from hk-td-queue-watcher's #0f766e,
-# so the two are told apart in an inbox list.
-ACCENT = "#334155"
 DIGEST_FOOTER = (
     "This digest is the watchdog's own heartbeat. If it stops arriving, "
     "assume nothing is being checked -- that silence is the alert."
@@ -173,6 +169,20 @@ def _name_detail(combined):
     can get cell 0's bold treatment and the detail cell 1's muted one."""
     name, sep, detail = combined.partition(" — ")
     return (name, detail) if sep else (combined,)
+
+
+def _watch_scope(jobs):
+    """The thresholds this run was judged against, as chips.
+
+    Read from the constants rather than retyped into prose, so the email can
+    never claim a limit the watchdog is not actually applying.
+    """
+    return (
+        "%d job%s" % (len(jobs), "" if len(jobs) == 1 else "s"),
+        "max age %dh" % (DEFAULT_MAX_AGE // 3600),
+        "disk >= %g%%" % DISK_MIN_PERCENT,
+        "%d strikes" % FAILURE_THRESHOLD,
+    )
 
 
 def human(seconds):
@@ -300,7 +310,8 @@ def host_health():
     show up only as every job failing at once, with no explanation.
 
     `facts` is the same two readings in a structured form, for the digest's
-    metric tiles -- `summary` is pre-formatted prose, which a tile cannot use.
+    resource meter -- `summary` is pre-formatted prose, and a meter needs the
+    number itself to size its bar.
     """
     problems, summary, facts = [], [], {}
 
@@ -360,7 +371,17 @@ def launchagent_health():
         try:
             with path.open("rb") as handle:
                 label = plistlib.load(handle).get("Label", path.stem)
-        except (OSError, ValueError) as error:
+        # Deliberately broad, and it has to be. plistlib propagates whatever
+        # its backend raises: a `--` inside an XML comment -- illegal XML that
+        # `plutil -lint` accepts and expat rejects -- arrives as
+        # xml.parsers.expat.ExpatError, which is neither OSError nor
+        # ValueError and so escaped the narrower tuple this used to catch.
+        # One such plist took the whole watchdog down for six hours on
+        # 2026-11-27 while hktd-check went stale with nobody to report it.
+        # The branch below already knows how to say "this plist is broken";
+        # it just never got reached. A monitor must not be killed by one bad
+        # file in the directory it exists to read.
+        except Exception as error:
             problems.append(("launchagent:" + path.stem,
                              "%s — plist cannot be parsed: %s" % (path.name, error)))
             continue
@@ -497,20 +518,23 @@ def main():
             len(jobs), "" if len(jobs) == 1 else "s", STATE_DIR, now.astimezone())
         headline = "%d problem%s" % (len(due), "" if len(due) == 1 else "s")
         subject = "[%s] %s" % (HOST, headline)
-        html = se.render(se.StatusEmail(
-            service=HOST,
-            verdict="degraded",
+        # No fold: the renderer has no <details> slot, because Gmail replaces
+        # the tags with <u></u> and renders the content permanently expanded
+        # under a dead underlined label. Nothing is lost -- `body` is already
+        # the complete text/plain part passed to send() below.
+        html = me.render(me.MonitorEmail(
+            app=HOST,
+            state="degraded",
             headline=headline,
             summary="Checked %d job%s in %s." % (
                 len(jobs), "" if len(jobs) == 1 else "s", STATE_DIR),
             timestamp=timestamp,
-            table=se.Table(headers=("ITEM", "ISSUE"), rows=tuple(
-                se.Row(cells=(name, issue), pill=category)
+            scope=_watch_scope(jobs),
+            groups=(me.Group("NEEDS ATTENTION", tuple(
+                me.Service(name=name, detail=issue, tail=category, state="bad")
                 for category, name, issue in
-                (_item_issue(key, detail) for key, detail in due))),
-            fold=("FULL TEXT", body),
+                (_item_issue(key, detail) for key, detail in due))),),
             footer="Sent by the mac-mini watchdog. See ~/Library/Logs/mac-mini-watchdog.log.",
-            accent=ACCENT,
         ))
         if send(subject, body, dry_run, html=html):
             sent_anything = True
@@ -527,18 +551,17 @@ def main():
         body += "\n"
         headline = "%d recovered" % len(recovered)
         subject = "[%s] %s" % (HOST, headline)
-        html = se.render(se.StatusEmail(
-            service=HOST,
-            verdict="ok",
+        html = me.render(me.MonitorEmail(
+            app=HOST,
+            state="ok",
             headline=headline,
             summary="Previously-alerted problem%s cleared." % (
                 "" if len(recovered) == 1 else "s"),
             timestamp=timestamp,
-            table=se.Table(headers=("ITEM",), rows=tuple(
-                se.Row(cells=(_split_key(key)[1],)) for key in recovered)),
-            fold=("FULL TEXT", body),
+            groups=(me.Group("RESOLVED", tuple(
+                me.Service(name=_split_key(key)[1], state="ok")
+                for key in recovered)),),
             footer="Sent by the mac-mini watchdog. See ~/Library/Logs/mac-mini-watchdog.log.",
-            accent=ACCENT,
         ))
         if send(subject, body, dry_run, html=html):
             sent_anything = True
@@ -576,13 +599,18 @@ def main():
         # No `note` on any of these: a tile's coloured panel sizes to its own
         # content, not its neighbours', so one tile with a third line and two
         # without renders as three different-height boxes in the same row.
-        tiles = (
-            se.Tile(label="DISK FREE",
-                    value=("%.0f%%" % host_facts["disk_percent"])
-                    if "disk_percent" in host_facts else "?"),
-            se.Tile(label="SMART", value=host_facts.get("smart") or "unknown"),
-            se.Tile(label="JOBS HEALTHY", value="%d/%d" % (len(healthy), len(jobs))),
-        )
+        # A meter rather than tiles: a bar shows headroom, which is the thing
+        # a disk figure is actually for. Resource numbers stay confined to
+        # health reporting -- they have no place in a status report.
+        disk = host_facts.get("disk_percent")
+        meters = ()
+        if disk is not None:
+            meters = (me.Meter(
+                label="Disk free — SMART %s" % (host_facts.get("smart") or "unknown"),
+                value="%.0f %% free" % disk,
+                percent=max(0, min(100, int(round(disk)))),
+                state="ok" if disk >= DISK_MIN_PERCENT else "warn",
+            ),)
         # Two cells per row, not one: a single wide cell always gets cell-0's
         # bold/15px treatment, so every row looked identically bold with no
         # way to tell name from detail at a glance. Name in cell 0 (bold),
@@ -592,24 +620,31 @@ def main():
         # Pills share one colour per email (the verdict band), so only problem
         # rows get one -- a healthy row tagged "OK" would render in the same
         # amber/red as every problem, which reads backwards.
-        rows = tuple(
-            [se.Row(cells=_name_detail(h)) for h in healthy]
-            + [se.Row(cells=(name, issue), pill=category, emphasis=True)
-               for category, name, issue in
-               (_item_issue(key, detail) for key, detail in problems)]
-        )
-        html = se.render(se.StatusEmail(
-            service=HOST,
-            verdict="degraded" if problems else "ok",
+        # Problems first, healthy second. A digest that leads with what is
+        # fine buries the one line that is not.
+        groups = []
+        if problems:
+            groups.append(me.Group("NEEDS ATTENTION", tuple(
+                me.Service(name=name, detail=issue, tail=category, state="bad")
+                for category, name, issue in
+                (_item_issue(key, detail) for key, detail in problems))))
+        if healthy:
+            groups.append(me.Group("REPORTING NORMALLY", tuple(
+                me.Service(name=parts[0],
+                           detail=parts[1] if len(parts) > 1 else "",
+                           state="ok")
+                for parts in (_name_detail(h) for h in healthy))))
+        html = me.render(me.MonitorEmail(
+            app=HOST,
+            state="degraded" if problems else "ok",
             headline=headline,
             summary="%d of %d job%s healthy." % (
                 len(healthy), len(jobs), "" if len(jobs) == 1 else "s"),
             timestamp=timestamp,
-            tiles=tiles,
-            table=se.Table(headers=(), rows=rows) if rows else None,
-            fold=("FULL TEXT", body),
+            scope=_watch_scope(jobs),
+            meters=meters,
+            groups=tuple(groups),
             footer=DIGEST_FOOTER,
-            accent=ACCENT,
         ))
         if send(subject, body, dry_run, html=html):
             sent_anything = True
