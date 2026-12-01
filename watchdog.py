@@ -483,9 +483,30 @@ def main():
     now = datetime.now(timezone.utc)
 
     if "--test-email" in sys.argv:
-        ok = send("[%s] watchdog test" % HOST,
-                  "If you are reading this, the watchdog can reach you.\n"
-                  "Sent %s from %s.\n" % (now.astimezone(), HOST), dry_run)
+        # Rendered through the real chassis, not plain text. A test that
+        # proves only "SMTP works" would have passed while the layout was
+        # broken, which is the half of the mail path more likely to rot:
+        # credentials change rarely, markup changes every time this is
+        # edited. Sends no state and touches no dedupe memory, so it is safe
+        # to run on every redeploy.
+        body = ("If you are reading this, the watchdog can reach you.\n"
+                "Sent %s from %s.\n" % (now.astimezone(), HOST))
+        email = me.MonitorEmail(
+            app=HOST,
+            state="ok",
+            headline="The watchdog can reach you",
+            summary="Test message. Nothing is wrong, and no job state was read.",
+            timestamp=now.astimezone().strftime("%d %b %H:%M"),
+            scope_label="VERIFYING",
+            scope=("SMTP path", "monitor_email chassis", "credentials"),
+            groups=(me.Group("WHAT THIS PROVES", (
+                me.Service("delivery", "SMTP accepted the message", "ok", "ok"),
+                me.Service("layout", "rendered by monitor_email, not plain text",
+                           "ok", "ok"),
+            )),),
+            footer="Sent by hand with --test-email. The hourly run is unaffected.",
+        )
+        ok = send(me.subject(email), body, dry_run, html=me.render(email))
         return 0 if ok else 1
 
     jobs, unreadable = read_jobs()
@@ -661,5 +682,45 @@ def main():
     return 1 if problems else 0
 
 
+def hc_ping(event):
+    """Report this run to healthchecks.io via the shared helper.
+
+    The watchdog is the one job that cannot monitor itself: it runs on the box
+    whose health it reports, so a dead mini silences the watchdog and its alert
+    together. This ping is the external half, and it is what lets
+    oracle-heartbeat.sh be retired.
+
+    Never fatal, deliberately: a monitoring outage must not stop the watchdog
+    from doing the rest of its work.
+    """
+    helper = Path.home() / "bin" / "hc-ping.sh"
+    if not helper.exists():
+        return
+    try:
+        subprocess.run([str(helper), "watchdog", str(event)],
+                       timeout=20, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    # --dry-run must not touch the heartbeat: a dry run is a human looking,
+    # not the scheduler firing, and feeding it would hide a dead LaunchAgent
+    # for as long as someone keeps checking by hand.
+    live = "--dry-run" not in sys.argv
+    if live:
+        hc_ping("start")
+    try:
+        code = main()
+    except BaseException:
+        if live:
+            hc_ping(1)
+        raise
+    # Exit 1 means "found problems", which is this program working correctly,
+    # not failing. Pinging the exit code here would mark the watchdog itself
+    # down every time one of the nine jobs went stale -- reporting the
+    # messenger as broken. Only a crash is a failure OF the watchdog.
+    if live:
+        hc_ping(0)
+    sys.exit(code)

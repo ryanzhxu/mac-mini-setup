@@ -278,6 +278,125 @@ as drawn**. Measured, not assumed:
 Verified on the mobile page: 0 collapsed nodes, 0 overflowing nodes, 0 starved
 rows, 0 contrast failures, minimum button height 48px.
 
+## Round two research — 2026-11-30
+
+Three researchers, scoped to what round one missed. Round one read docs and
+payloads; this round read **the default email templates themselves**.
+
+### Field inventory from seven default templates
+
+Alertmanager, Grafana, Zabbix, Nagios, Icinga2, Uptime Kuma, Netdata.
+
+**The five-field core** — state verb first in the subject (7/7), entity name in
+the subject (7/7), timestamp (6/7), observed value or check output (6/7), host
+(6/7). That core is the genre; the chassis has all five.
+
+**What almost nobody includes**
+
+- **threshold / evaluated rule: 1/7.** Only Netdata, which prints
+  `calc_expression` and its substituted parameter values. Six of seven give the
+  number and leave you to recall the limit. Our scope chips put it back.
+- **ack / silence link: 1/7** (Grafana). Zabbix reports ack *state*, no link.
+- **runbook as a first-class button: 1/7** (Grafana).
+- **grouping N alerts into one email: 2/7.**
+- **separate recovery template: 1/7** (Zabbix — and its recovery subject leads
+  with duration, `Resolved in {EVENT.DURATION}`).
+- **explicit "could not look": 0/7.** Nagios/Icinga `UNKNOWN` and Uptime Kuma
+  `PENDING` are more values in the same status field, styled identically.
+  THE RULE has no prior art to copy. `BLOCKED` is not cleverness; it is a gap.
+
+Note the apparent conflict with round one, which found rule-restatement to be
+the strongest convergence. Both hold at different layers: CloudWatch ships
+`Threshold` in the SNS *payload*, Datadog embeds the *query*, Healthchecks
+prints `Schedule:` in its Details block — but the rendered default templates
+mostly drop it.
+
+### Periodic report anatomy
+
+Consensus spine across UptimeRobot, Uptimia, Pingdom, Snyk, Dependabot,
+Trusted Advisor, Sentry, Grafana:
+
+**scope → headline verdict/count → needs-action exceptions → healthy remainder
+as a count → per-item breakdown → optional raw detail last.**
+
+Charts are never load-bearing except in Grafana/Datadog, which are
+artifact-delivery tools (the signal lives in pixels — the anti-pattern).
+
+How the good ones make a quiet period readable:
+
+- **report coverage, not events** — Snyk's documented zero case lists active
+  projects, known vulnerabilities and total dependencies. "Checked 14, found 0"
+  is information; "0" is not.
+- **guarantee the denominator** — Snyk: "Individual Projects cannot be excluded
+  from Weekly reports." A quiet report is trustworthy only if nothing was
+  filtered out.
+- **count the silent majority** — UptimeRobot: the failures, "plus how many
+  other monitors stayed at 100%".
+- **verdict as a word** — "SLA met", "No problems detected (green)".
+- **count in the subject** (Uptimia), so a quiet week is triaged unopened.
+- **a forward-looking block** (Uptimia's SSL/domain expiries) so a period with
+  no incidents still has a reason to exist.
+
+**No monitoring product in the set adopts silence-on-zero.** Every verified
+periodic report sends on a quiet period; suppression, where offered, is
+per-incident and never the scheduled report.
+
+**Hazard to design against:** AWS Trusted Advisor's weekly summary reflects the
+last check refresh, and on Developer/Basic plans refresh is manual — a stale
+green is indistinguishable from a fresh green. A major product failing THE RULE
+in production. A quiet report must timestamp *when it last actually looked*.
+
+### What practitioners say
+
+- **PagerDuty's four required fields**: descriptive title; the metric that
+  triggered it; why it matters; clear steps to resolve **or** a runbook link —
+  "alerts with neither of these things are useless." Also: "receiving no data
+  is the same as breaking your threshold."
+- **Nobody argues for an unconditional all-clear email to a person.** Periodic
+  signals are defended on exactly two grounds — proving the alerting pipeline
+  works (Prometheus Watchdog alert) and proving a scheduled job still exists
+  (dead-man's-switch) — and in both the destination is **a machine in a
+  different failure domain**, which is what `oracle-heartbeat.sh` already is.
+- The one defended human-facing periodic artefact is Ewaschuk's daily report,
+  conditional on **a named person triaging it**. Here that person is Ryan,
+  which is why "scannable in two seconds" is a requirement, not a nicety.
+- **Dead-man's-switch hazard**: a practitioner account of a switch that paged
+  once and went silent through ~43 days of downtime. The missing piece was a
+  third *unknown* state — a never-seen heartbeat has no `last_seen` and must be
+  recorded without alerting, and a resolved-once alert must re-fire.
+- Disagreements, as disagreements: runbook mandatory (PagerDuty) vs bounded
+  (Julian — if it is copy-pasteable commands, automate it and delete the alert);
+  email as a channel (Julian: never; Ewaschuk: acceptable if owned).
+
+**Honest nulls:** no primary survey data on alert-email effectiveness exists —
+the circulating percentages are vendor-relayed and were not cited. Reddit is
+unreachable from this toolchain, so community evidence is Hacker News only.
+Backup/cron job-runner report anatomy is **unresearched** (dupReport wiki
+unreachable twice) — the closest analogue to this setup is the one category
+with nothing verified.
+
+### Gaps this opened in the shipped chassis
+
+Measured against the renderer, not recalled:
+
+| Gap | Source |
+|---|---|
+| next action per failure | PagerDuty field 4 |
+| link to live state / log per row | Prometheus "link to relevant consoles" |
+| runbook field | **defect** — the skill asks for `runbook_url`, the renderer has no field for it |
+| ack / silence link | Grafana |
+| stable event id | Zabbix `{EVENT.ID}` |
+| duration promoted to subject | Zabbix recovery |
+| healthy remainder as a count | UptimeRobot, Snyk |
+| coverage / denominator on a quiet week | Snyk zero case |
+| forward-looking expiries block | Uptimia |
+
+Rendered against the mini's real job state, Monday's digest is **9 jobs, 1
+needing attention, 8 healthy** — eight of nine rows are things that are fine,
+which is the concrete argument for collapsing them to a count. Note that
+`bubblewaffle-classify` counts as healthy at 4.2 days old, so if the healthy
+set collapses, *longest gap* is the number that must survive.
+
 ## Open decisions for Ryan
 
 1. Which attention variant (A–D, or B+D as recommended), then I write the

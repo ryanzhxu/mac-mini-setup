@@ -28,9 +28,9 @@ ok "$TARGET  (home: $REMOTE_HOME)"
 
 say "1. Install the scripts"
 ssh "$TARGET" "mkdir -p ~/bin ~/.jobstate ~/Library/Logs ~/Library/LaunchAgents"
-scp -q "$HERE/watchdog.py" "$HERE/jobstate.py" "$HERE/monitor_email.py" "$TARGET:bin/"
-ssh "$TARGET" "chmod +x ~/bin/watchdog.py ~/bin/jobstate.py"
-ok "~/bin/watchdog.py, ~/bin/jobstate.py, and ~/bin/monitor_email.py"
+scp -q "$HERE/watchdog.py" "$HERE/jobstate.py" "$HERE/monitor_email.py" "$HERE/hc-ping.sh" "$TARGET:bin/"
+ssh "$TARGET" "chmod +x ~/bin/watchdog.py ~/bin/jobstate.py ~/bin/hc-ping.sh"
+ok "~/bin/watchdog.py, ~/bin/jobstate.py, ~/bin/monitor_email.py and ~/bin/hc-ping.sh"
 
 say "2. Install the hourly LaunchAgent"
 # Absolute paths and /usr/bin/python3 on purpose. launchd reads no shell
