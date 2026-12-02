@@ -30,10 +30,18 @@ A blocked run is **not** a failure of the app and must not count toward
 `consecutive_failures`; it is a failure to observe.
 
 **Health-check email is never scheduled.** No green "all is well" email exists.
-Liveness is proved outside email by `oracle-heartbeat.sh`, which pings an
-independent Oracle box every 5 minutes; that box alerts via ntfy if the ping
-goes stale. If that path is ever removed, this decision must be revisited —
-without it, a dead watchdog looks exactly like a healthy one.
+Liveness is proved outside email by **healthchecks.io**: each scheduled job
+pings `start` then its exit code via `hc-ping.sh`, and the `watchdog` check is
+pinged hourly by the watchdog itself. A dead mini stops pinging, and a service
+in a different failure domain reports it.
+
+That condition is load-bearing, not incidental. If the healthchecks.io path is
+ever removed, this decision must be revisited — without it, a dead watchdog
+looks exactly like a healthy one and nothing in this repo can tell you.
+
+Superseded 2026-12-01: `oracle-heartbeat.sh` previously filled this role by
+pinging an Oracle box every 5 minutes. Retired after healthchecks.io ran a
+full day clean.
 
 ## Layout
 

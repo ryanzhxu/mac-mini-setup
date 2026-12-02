@@ -233,42 +233,58 @@ ssh mini '/usr/bin/python3 ~/bin/watchdog.py --dry-run'     # what it would send
 ssh mini 'tail -20 ~/Library/Logs/mac-mini-watchdog.log'
 ```
 
-### The one failure this watchdog still can't see: itself dying with the box
+### The one failure this watchdog can't see on its own: dying with the box
 
 Everything above runs ON the mini. A power cut, a dead NIC, or a full boot
 disk kills the watchdog and whatever alert it would have sent, together —
 nothing on this machine can report "this machine is down," because the thing
 that would report it is exactly what's down.
 
+That is closed from outside by **healthchecks.io** — a dead-man's switch in a
+different failure domain. Each job pings it, and *it*, not the mini, decides
+that a ping is late and emails. Deciding here would be useless, since "here"
+is exactly what might be dead.
+
 ```bash
-./install-oracle-heartbeat.sh ryan@mac-mini.local
+ssh mini 'cat ~/bin/hc-ping.sh'          # the shared helper: bash + curl, nothing else
+ssh mini 'cat ~/.config/healthchecks/ping-key'
 ```
 
-Installs `~/bin/oracle-heartbeat.sh` and a 5-minute LaunchAgent
-(`com.ryanxu.oracle-heartbeat`) that pings an Oracle Cloud box (the
-`personal-vpn` project's Toronto instance — a different failure domain,
-independent power/network/provider) over SSH. That box, **not the mini**,
-decides whether the ping is late and pushes a notification via ntfy.sh if so
-— deciding here would be useless, since "here" is exactly what might be dead.
-The SSH key used is restricted server-side (`authorized_keys` `command=`) to
-running exactly one thing — it cannot get a shell even if it leaked.
+Every scheduled job wraps its real work in two pings:
 
-The receiver and its staleness check are provisioned from `personal-vpn`'s
-own repo (`ansible/heartbeat-receiver.yml`, `ansible/roles/heartbeat_receiver/`),
-not here — mirroring how `hk-td-queue-watcher/provision-mini.sh` lives in
-*its* own repo rather than in this one.
+```bash
+hc-ping.sh <slug> start                  # before the run
+hc-ping.sh <slug> "$rc" "$output_file"   # after it, with the exit code and the tail
+```
 
-- **Subscribe to alerts:** <https://ntfy.sh/mini-hb-2f2b1a626d714e07b03046c746ead68d>
-  (web, or the ntfy app). This is a separate channel from the watchdog's
-  email — on purpose, since email delivery is one more thing that could be
-  broken on a dead box.
-- **Local visibility:** the pusher also calls `jobstate.py`, so a push failing
-  for a mini-side reason (bad key, local network blip) shows up as job
-  `oracle-heartbeat` in the normal hourly digest — a different, useful signal
-  from Oracle's "total silence" alert.
-- **The Oracle IP is ephemeral** (`personal-vpn`'s burned-IP runbook rotates
-  it). If that happens: update `ORACLE_HEARTBEAT_HOST` in
-  `oracle-heartbeat.sh`, then re-run the install script.
+`start` matters more than it looks: it is the only thing that separates a run
+that **hung** from one that **never began**. `~/.jobstate/` cannot express
+that difference — a hung job writes neither success nor failure, it just ages.
+The helper never fails the caller: a monitoring outage must not take the job
+with it.
+
+The watchdog pings the `watchdog` check hourly. Note it pings `0` even when it
+exits `1` — exit 1 means problems were *found*, which is the watchdog working
+correctly, not the watchdog being broken.
+
+Ten checks on the free tier (limit 20). Five report from this box
+(`watchdog`, `hktd-check`, `hktd-watcher`, `domainwatch`, plus the HK-TD
+report/digest pair); the rest report from elsewhere — including
+`cheap-flights-tracker`, a Cloudflare Worker that the mini's watchdog
+structurally *cannot* see, because `~/.jobstate/` only exists here.
+
+**Retired 2026-12-01:** `oracle-heartbeat.sh`, `install-oracle-heartbeat.sh`
+and the `com.ryanxu.oracle-heartbeat` LaunchAgent, which pinged
+`personal-vpn`'s Toronto Oracle box every 5 minutes and alerted via
+<https://ntfy.sh/mini-hb-2f2b1a626d714e07b03046c746ead68d>. healthchecks.io
+does the same job without a second box to keep alive, and without the coupling
+that made the old path fragile: the Oracle IP is ephemeral, so every
+`terraform apply -replace` left the heartbeat pointed at a dead host until the
+installer was re-run by hand. The ntfy topic will simply go quiet; the receiver
+still exists unused in `personal-vpn` (`ansible/heartbeat-receiver.yml`,
+`ansible/roles/heartbeat_receiver/`) and removing it is a decision for that
+repo.
+
 
 ---
 

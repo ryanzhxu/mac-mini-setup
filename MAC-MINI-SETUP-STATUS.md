@@ -128,26 +128,40 @@ so never got the chance to write a state file — previously indistinguishable
 from "that job doesn't exist yet." Redeployed via `./install-watchdog.sh`;
 confirmed 0 problems against the 4 agents currently installed.
 
-### External heartbeat to Oracle — DONE 2026-11-19
+### External heartbeat — healthchecks.io, since 2026-12-01
 
 Closes the one gap nothing above can see: the watchdog runs ON this box, so a
 power cut, dead NIC, or full disk kills the watchdog and its alert together.
-`oracle-heartbeat.sh` + a 5-minute LaunchAgent (`com.ryanxu.oracle-heartbeat`)
-pings `personal-vpn`'s Toronto Oracle box over a restricted SSH key; that box
-decides staleness and alerts via ntfy.sh — a different failure domain, so it
-can notice and alert even when the mini is fully dead. See README's "The one
-failure this watchdog still can't see" and `personal-vpn`'s
-`ansible/roles/heartbeat_receiver/`.
 
-Verified live end-to-end 2026-11-19: push arrives (Oracle-side timestamp
-updates), manual stale-injection triggers the ntfy alert, a fresh push clears
-it and fires a recovery notice. Subscribe at
-<https://ntfy.sh/mini-hb-2f2b1a626d714e07b03046c746ead68d>.
+Every scheduled job reports to healthchecks.io through `~/bin/hc-ping.sh`:
+`start` before the run, then the exit code after it. That pair also separates
+a run that HUNG from one that never began, which `~/.jobstate` cannot express
+— a hung job writes neither success nor failure and simply ages.
 
-**Known coupling:** the Oracle Toronto IP is ephemeral (`personal-vpn`'s
-burned-IP runbook rotates it on `terraform apply -replace`). If that happens,
-`oracle-heartbeat.sh`'s default host goes stale until
-`./install-oracle-heartbeat.sh` is re-run with the new IP.
+The watchdog pings the `watchdog` check hourly, and that is the signal that
+replaces the old Oracle path. Note it pings `0` even when the process exits
+`1`: exit 1 means problems were FOUND, which is the watchdog working.
+
+Ten checks, free tier (limit 20). Tier 1: `hktd-check`, `hktd-watcher`,
+`domainwatch`, `cheap-flights-tracker`, `watchdog`. The two `pass10x-cloud`
+checks are paused until that Worker is wired.
+
+**Verified:** seven of seven wired checks reported `up` unprompted over the
+first full day, including `cheap-flights-tracker` — a Cloudflare Worker the
+mac-mini watchdog structurally cannot see, since `~/.jobstate` exists only
+here.
+
+**Retired 2026-12-01:** `oracle-heartbeat.sh`, `install-oracle-heartbeat.sh`
+and `com.ryanxu.oracle-heartbeat` (5-minute ping to `personal-vpn`'s Toronto
+Oracle box, which alerted via ntfy.sh). healthchecks.io does the same job
+without a second box, and removes the known coupling that made the old path
+fragile: the Oracle IP is ephemeral, so every `terraform apply -replace` left
+the heartbeat pointing at a dead host until the installer was re-run.
+
+The receiver still exists unused in `personal-vpn`
+(`ansible/heartbeat-receiver.yml`), and the ntfy topic
+<https://ntfy.sh/mini-hb-2f2b1a626d714e07b03046c746ead68d> will simply go
+quiet. Removing the receiver is a separate decision in that repo.
 
 ## Tailscale — confirmed LIVE 2026-11-21
 
@@ -180,7 +194,6 @@ All confirmed `loaded`, all reporting to `~/.jobstate/`:
 | Label | Cadence | `--max-age` | Project |
 |---|---|---|---|
 | `com.ryanxu.watchdog` | hourly | — | `mac-mini-setup` |
-| `com.ryanxu.oracle-heartbeat` | 5 min | 1800 | `mac-mini-setup` |
 | `com.ryanxu.hktd-check` | 20 min | 1800 | `hk-td-queue-watcher` |
 | `com.ryanxu.hktd-watcher` | daily | 100000 | `hk-td-queue-watcher` |
 | `com.ryanxu.hktd-report` | daily | 100000 | `hk-td-queue-watcher` |

@@ -687,8 +687,8 @@ def hc_ping(event):
 
     The watchdog is the one job that cannot monitor itself: it runs on the box
     whose health it reports, so a dead mini silences the watchdog and its alert
-    together. This ping is the external half, and it is what lets
-    oracle-heartbeat.sh be retired.
+    together. This ping is the external half, and it is what replaced
+    oracle-heartbeat.sh (retired 2026-12-01).
 
     Never fatal, deliberately: a monitoring outage must not stop the watchdog
     from doing the rest of its work.
