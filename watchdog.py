@@ -47,6 +47,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import monitor_email as me
+import status_email as se
 
 STATE_DIR = Path.home() / ".jobstate"
 ALERTS_FILE = STATE_DIR / ".watchdog-alerts.json"
@@ -506,7 +507,7 @@ def main():
             )),),
             footer="Sent by hand with --test-email. The hourly run is unaffected.",
         )
-        ok = send(me.subject(email), body, dry_run, html=me.render(email))
+        ok = send(se.make_subject("OK", HOST.lower(), "health", "test email"), body, dry_run, html=me.render(email))
         return 0 if ok else 1
 
     jobs, unreadable = read_jobs()
@@ -538,7 +539,7 @@ def main():
         body += "\n\nChecked %d job state file%s in %s at %s.\n" % (
             len(jobs), "" if len(jobs) == 1 else "s", STATE_DIR, now.astimezone())
         headline = "%d problem%s" % (len(due), "" if len(due) == 1 else "s")
-        subject = "[%s] %s" % (HOST, headline)
+        subject = se.make_subject("DEGRADED", HOST.lower(), "health", headline)
         # No fold: the renderer has no <details> slot, because Gmail replaces
         # the tags with <u></u> and renders the content permanently expanded
         # under a dead underlined label. Nothing is lost -- `body` is already
@@ -571,7 +572,7 @@ def main():
         body += "\n".join("  - " + key for key in recovered)
         body += "\n"
         headline = "%d recovered" % len(recovered)
-        subject = "[%s] %s" % (HOST, headline)
+        subject = se.make_subject("OK", HOST.lower(), "health", headline)
         html = me.render(me.MonitorEmail(
             app=HOST,
             state="ok",
@@ -616,7 +617,9 @@ def main():
         body = "\n".join(lines) + "\n"
         headline = "%d problem%s" % (len(problems), "" if len(problems) == 1 else "s") \
             if problems else "all clear"
-        subject = "[%s] weekly status: %s" % (HOST, headline)
+        subject = se.make_subject(
+            "DEGRADED" if problems else "OK", HOST.lower(), "health", f"weekly: {headline}"
+        )
         # No `note` on any of these: a tile's coloured panel sizes to its own
         # content, not its neighbours', so one tile with a third line and two
         # without renders as three different-height boxes in the same row.
