@@ -39,6 +39,30 @@ VERDICT_COLOURS: dict[str, str] = {
 
 MAX_HEADLINE = 24
 
+# Fleet subject-line grammar — see ~/.claude/standards/notifications.md (canonical).
+# Vendored from hk-td-queue-watcher; keep the function identical.
+SUBJECT_STATUSES = ("OK", "DEGRADED", "DOWN", "HIT", "MISS")
+SUBJECT_TYPES = ("health", "alert", "report")
+
+
+def make_subject(status, app, kind, headline, metric=None):
+    """Canonical fleet subject: `[STATUS] app kind — headline (metric)`. Pure."""
+    status = status.upper()
+    if status not in SUBJECT_STATUSES:
+        raise ValueError(f"status {status!r} not in {SUBJECT_STATUSES}")
+    if kind not in SUBJECT_TYPES:
+        raise ValueError(f"type {kind!r} not in {SUBJECT_TYPES}")
+    if not app or app != app.lower() or not all(c.isalnum() or c == "-" for c in app):
+        raise ValueError(f"app slug {app!r} must be lowercase [a-z0-9-]+")
+    headline = headline.strip()
+    if len(headline) > MAX_HEADLINE:
+        headline = headline[:MAX_HEADLINE] + "…"
+    subject = f"[{status}] {app} {kind} — {headline}"
+    if metric:
+        subject += f" ({metric})"
+    return subject
+
+
 # Light tints of each band colour, for the eyebrow, the summary line and the
 # emphasised table row.
 _BAND_TINTS: dict[str, tuple[str, str, str]] = {

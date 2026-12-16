@@ -79,11 +79,22 @@ same output as "looked and found nothing."**
 
 **The watchdog itself runs on this box, so it shares the box's fate** — a
 power cut or dead NIC silences the watchdog and its alert together. That one
-gap is closed from outside: `oracle-heartbeat.sh` pings an independent Oracle
-Cloud box every 5 minutes, and *that* box — a different failure domain —
-alerts via ntfy.sh if the ping goes stale. See `README.md` here ("the one
-failure this watchdog still can't see") and `personal-vpn`'s
-`ansible/roles/heartbeat_receiver/`.
+gap is closed from outside by **healthchecks.io**: every scheduled job pings
+`hc-ping.sh` with `start` and then its exit code, and the watchdog pings the
+`watchdog` check hourly. If the mini stops, the pings stop, and a service in
+an entirely different failure domain says so.
+
+Note the one subtlety, encoded in `watchdog.py`: the watchdog pings `0` even
+when it exits `1`. Exit 1 means it FOUND problems, which is the watchdog
+working — pinging the real code would report the messenger as broken every
+time a job went stale. Only a crash is a failure of the watchdog.
+
+Retired 2026-12-01: `oracle-heartbeat.sh` and `com.ryanxu.oracle-heartbeat`
+did this job by pinging an Oracle box every 5 minutes, which then alerted via
+ntfy. healthchecks.io does the same thing without a second box to maintain,
+and proved itself over a day before the old path was removed. The receiver
+side still exists in `personal-vpn` (`ansible/heartbeat-receiver.yml`) and is
+now unused.
 
 ## Working with it
 
