@@ -1,6 +1,16 @@
+import os
+import plistlib
+import subprocess
+import threading
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
+import control_api
 import watchdog
+from conftest import _Response
 from jobs_registry import job_by_id
 
 
@@ -118,3 +128,206 @@ def test_log_endpoint_tails_an_existing_log_file(client, tmp_home):
 def test_log_endpoint_for_unknown_job_is_404(client):
     resp = client.get("/jobs/not-a-real-job/log")
     assert resp.status_code == 404
+
+
+# --- Task 5: mutation routes (enable/disable/run) -----------------------
+#
+# conftest's `client` fixture only supports GET (Task 4 had no POST routes).
+# Everything below is defined locally in this file, not added to conftest.py,
+# to keep Task 5's changes confined to control_api.py and this test file:
+# a POST-capable client override, and fakes for subprocess.run/Popen so
+# these tests can never invoke a real launchctl or spawn a real process.
+
+class _PostCapableClient:
+    """Same tiny urllib wrapper as conftest's _Client, extended with
+    .post()."""
+
+    def __init__(self, base_url):
+        self.base_url = base_url
+
+    def get(self, path):
+        return self._request("GET", path)
+
+    def post(self, path):
+        return self._request("POST", path)
+
+    def _request(self, method, path):
+        request = urllib.request.Request(self.base_url + path, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as resp:
+                return _Response(resp.status, resp.read())
+        except urllib.error.HTTPError as error:
+            return _Response(error.code, error.read())
+
+
+@pytest.fixture
+def client(tmp_home, monkeypatch):
+    """Overrides conftest's `client` fixture for this module only, adding
+    POST support. Otherwise identical: a real control_api server on an
+    OS-assigned loopback port, $HOME patched to tmp_home first.
+    """
+    monkeypatch.setenv("HOME", str(tmp_home))
+    from control_api import build_server
+
+    server = build_server(port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        yield _PostCapableClient("http://127.0.0.1:%d" % port)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+class _FakeLaunchctl:
+    """Stands in for subprocess.run wherever control_api calls
+    `launchctl ...`. Records every call's full argv list and returns a
+    canned CompletedProcess per subcommand (default returncode 0) -- every
+    enable/disable/bootout/bootstrap call in these tests goes through this,
+    never a real subprocess.
+    """
+
+    def __init__(self, exit_codes=None):
+        self.calls = []
+        self.exit_codes = exit_codes or {}
+
+    def __call__(self, args, **kwargs):
+        self.calls.append(list(args))
+        subcommand = args[1]
+        returncode = self.exit_codes.get(subcommand, 0)
+        return subprocess.CompletedProcess(
+            args, returncode, stdout="", stderr="boom" if returncode else "")
+
+
+@pytest.fixture
+def fake_launchctl(monkeypatch):
+    """All launchctl subcommands succeed (returncode 0) -- the happy path."""
+    fake = _FakeLaunchctl()
+    monkeypatch.setattr(control_api.subprocess, "run", fake)
+    return fake
+
+
+@pytest.fixture
+def fake_launchctl_already_disabled(monkeypatch):
+    """`disable` succeeds (it's idempotent), `bootout` fails because the job
+    was already not loaded -- must not surface as an error, per the brief.
+    """
+    fake = _FakeLaunchctl(exit_codes={"bootout": 1})
+    monkeypatch.setattr(control_api.subprocess, "run", fake)
+    return fake
+
+
+@pytest.fixture
+def fake_launchctl_disable_fails(monkeypatch):
+    """`disable` itself fails -- this one must surface as a real error."""
+    fake = _FakeLaunchctl(exit_codes={"disable": 1})
+    monkeypatch.setattr(control_api.subprocess, "run", fake)
+    return fake
+
+
+@pytest.fixture
+def fake_launchctl_enable_fails(monkeypatch):
+    """`enable` itself fails -- this one must surface as a real error."""
+    fake = _FakeLaunchctl(exit_codes={"enable": 1})
+    monkeypatch.setattr(control_api.subprocess, "run", fake)
+    return fake
+
+
+class _FakePopen:
+    """Stands in for subprocess.Popen in the /run route -- records that it
+    was called and with what, but never spawns a real process.
+    """
+
+    def __init__(self):
+        self.called = False
+        self.calls = []
+
+    def __call__(self, args, **kwargs):
+        self.called = True
+        self.calls.append((args, kwargs))
+
+
+@pytest.fixture
+def fake_popen(monkeypatch, tmp_path):
+    """Patches subprocess.Popen AND points watchdog.LAUNCHAGENT_DIR at a
+    fixture plist (hktd-check only). The /run route reads a real plist file
+    via plistlib, so without repointing LAUNCHAGENT_DIR it would read the
+    real machine's ~/Library/LaunchAgents instead of a sandboxed one --
+    watchdog.LAUNCHAGENT_DIR is a module-level constant set once at import
+    time (see tests/test_watchdog_launchagent_health.py's identical
+    monkeypatch.setattr(watchdog, "LAUNCHAGENT_DIR", ...) pattern), so
+    patching $HOME alone would not be enough.
+    """
+    plist_dir = tmp_path / "LaunchAgents"
+    plist_dir.mkdir()
+    script_path = tmp_path / "fake-job-script.sh"
+    (plist_dir / "com.ryanxu.hktd-check.plist").write_bytes(
+        plistlib.dumps({
+            "Label": "com.ryanxu.hktd-check",
+            "ProgramArguments": [str(script_path)],
+        })
+    )
+    monkeypatch.setattr(watchdog, "LAUNCHAGENT_DIR", plist_dir)
+    fake = _FakePopen()
+    monkeypatch.setattr(control_api.subprocess, "Popen", fake)
+    return fake
+
+
+def test_disable_calls_launchctl_disable_then_bootout(client, fake_launchctl):
+    resp = client.post("/jobs/hktd-check/disable")
+    assert resp.status_code == 200
+    assert fake_launchctl.calls == [
+        ["launchctl", "disable", "gui/%d/com.ryanxu.hktd-check" % os.getuid()],
+        ["launchctl", "bootout", "gui/%d/com.ryanxu.hktd-check" % os.getuid()],
+    ]
+
+
+def test_enable_calls_launchctl_enable_then_bootstrap(client, fake_launchctl):
+    resp = client.post("/jobs/hktd-check/enable")
+    assert resp.status_code == 200
+    assert fake_launchctl.calls[0] == ["launchctl", "enable", "gui/%d/com.ryanxu.hktd-check" % os.getuid()]
+    assert fake_launchctl.calls[1][1] == "bootstrap"
+
+
+def test_run_spawns_detached_and_returns_immediately(client, fake_popen):
+    resp = client.post("/jobs/hktd-check/run")
+    assert resp.status_code == 200
+    assert resp.json() == {"started": True}
+    assert fake_popen.called
+
+
+def test_mutating_an_unknown_job_is_404(client):
+    assert client.post("/jobs/not-a-real-job/disable").status_code == 404
+
+
+def test_enabling_an_unknown_job_is_404(client):
+    assert client.post("/jobs/not-a-real-job/enable").status_code == 404
+
+
+def test_running_an_unknown_job_is_404(client):
+    assert client.post("/jobs/not-a-real-job/run").status_code == 404
+
+
+def test_disable_on_an_already_disabled_job_does_not_error(client, fake_launchctl_already_disabled):
+    resp = client.post("/jobs/refurb-digest/disable")
+    assert resp.status_code == 200
+
+
+def test_disable_returns_502_when_launchctl_disable_itself_fails(client, fake_launchctl_disable_fails):
+    resp = client.post("/jobs/hktd-check/disable")
+    assert resp.status_code == 502
+    # bootout must never run if disable itself failed
+    assert fake_launchctl_disable_fails.calls == [
+        ["launchctl", "disable", "gui/%d/com.ryanxu.hktd-check" % os.getuid()],
+    ]
+
+
+def test_enable_returns_502_when_launchctl_enable_itself_fails(client, fake_launchctl_enable_fails):
+    resp = client.post("/jobs/hktd-check/enable")
+    assert resp.status_code == 502
+    # bootstrap must never run if enable itself failed
+    assert fake_launchctl_enable_fails.calls == [
+        ["launchctl", "enable", "gui/%d/com.ryanxu.hktd-check" % os.getuid()],
+    ]
