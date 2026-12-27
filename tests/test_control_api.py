@@ -1,5 +1,6 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+import watchdog
 from jobs_registry import job_by_id
 
 
@@ -7,7 +8,13 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def test_jobs_with_no_jobstate_key_report_no_heartbeat(tmp_home):
+def test_jobs_with_no_jobstate_key_report_no_heartbeat(tmp_home, monkeypatch):
+    """refurb-digest has jobstate_key=None, so job_status() never reads
+    ~/.jobstate -- but it unconditionally reads ~/.jobcost/<job_id>.json
+    regardless of jobstate_key, so $HOME must still be patched to tmp_home
+    here or this reads the real machine's ~/.jobcost.
+    """
+    monkeypatch.setenv("HOME", str(tmp_home))
     from control_api import job_status
     status = job_status(job_by_id("refurb-digest"))
     assert status["status"] == "no-heartbeat"
@@ -20,14 +27,40 @@ def test_jobs_with_jobstate_reuse_watchdog_classify(tmp_home, write_jobstate):
     assert status["status"] == "ok"
 
 
-def test_jobstate_missing_file_reports_warn_not_crash(tmp_home):
+def test_jobstate_missing_file_reports_warn_not_crash(tmp_home, monkeypatch):
     """A job with a jobstate_key that has never written a state file yet
     (freshly provisioned, never run) must not 500 -- it's just not healthy
     yet, same "nosuccess" classification watchdog.py gives an absent file.
+
+    hktd-check has a real jobstate_key (not None), so job_status() reads
+    ~/.jobstate/hktd-check.json -- $HOME must be patched to tmp_home here,
+    same as every other test that exercises that read path, or this would
+    read the real machine's ~/.jobstate instead of the sandbox.
     """
+    monkeypatch.setenv("HOME", str(tmp_home))
     from control_api import job_status
     status = job_status(job_by_id("hktd-check"))
     assert status["status"] == "warn"
+
+
+def test_classify_job_stale_when_last_success_older_than_max_age():
+    now = datetime.now(timezone.utc)
+    data = {
+        "last_success": (now - timedelta(seconds=7200)).isoformat(timespec="seconds"),
+        "max_age_seconds": 3600,
+        "consecutive_failures": 0,
+    }
+    assert watchdog.classify_job(data, now) == "stale"
+
+
+def test_classify_job_failing_when_consecutive_failures_at_threshold():
+    now = datetime.now(timezone.utc)
+    data = {
+        "last_success": now.isoformat(timespec="seconds"),
+        "max_age_seconds": 3600,
+        "consecutive_failures": watchdog.FAILURE_THRESHOLD,
+    }
+    assert watchdog.classify_job(data, now) == "failing"
 
 
 def test_job_status_merges_jobcost_fields(tmp_home, write_jobstate, write_jobcost):
