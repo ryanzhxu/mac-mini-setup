@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SOURCE OF TRUTH for the mini-admin control API. install-mini-admin.sh
+  rewrites __HOME__ below for the host it runs on and writes the result to
+  ~/Library/LaunchAgents/. Do not edit the installed copy.
+
+  RunAtLoad + KeepAlive, not a schedule: this is a long-running HTTP server
+  (control_api.py), not a one-shot job -- launchd restarts it if it dies.
+  The companion com.ryanxu.mini-admin-heartbeat.plist is the scheduled job
+  that proves it is actually answering on its port, since a process that is
+  merely alive is not the same as one that responds.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ryanxu.mini-admin-api</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>__HOME__/bin/control_api.py</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.mini-admin-api.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.mini-admin-api.log</string>
+</dict>
+</plist>

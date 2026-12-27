@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SOURCE OF TRUTH for the mini-admin-api heartbeat. install-mini-admin.sh
+  rewrites __HOME__ below for the host it runs on and writes the result to
+  ~/Library/LaunchAgents/. Do not edit the installed copy.
+
+  StartInterval, not a calendar time: this job is cheap and runs every 5
+  minutes, polling com.ryanxu.mini-admin-api's own /jobs route and
+  reporting success/failure through jobstate.py and hc-ping.sh -- the
+  control API cannot report on itself since it never exits.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ryanxu.mini-admin-heartbeat</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>__HOME__/bin/mini_admin_heartbeat.py</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.mini-admin-heartbeat.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.mini-admin-heartbeat.log</string>
+</dict>
+</plist>

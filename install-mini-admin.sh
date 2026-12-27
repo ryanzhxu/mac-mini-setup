@@ -1,0 +1,79 @@
+#!/bin/bash
+# Install the mini-admin control API + its heartbeat on the mini.
+# RUN THIS ON YOUR MACBOOK.
+#
+#   ./install-mini-admin.sh ryan@mac-mini.local
+#
+# Two LaunchAgents: com.ryanxu.mini-admin-api (the long-running HTTP server,
+# control_api.py) and com.ryanxu.mini-admin-heartbeat (the scheduled job
+# that proves the server is actually answering -- a long-running server
+# can't ping jobstate.py/hc-ping.sh about itself the way a one-shot job
+# does on exit).
+#
+# Requires install-watchdog.sh to have been run first (needs ~/bin/jobstate.py
+# and ~/bin/hc-ping.sh already in place -- control_api.py and
+# mini_admin_heartbeat.py both call them).
+#
+# Idempotent: safe to re-run after editing control_api.py or either plist.
+#
+# Deliberately does NOT launchctl bootstrap anything. Installing a
+# LaunchAgent and starting it are separate decisions on this machine --
+# "nothing starts itself" -- and a network-listening server is exactly the
+# kind of thing that should not silently come alive mid-install. The
+# commands to start it are printed at the end; run them by hand.
+set -euo pipefail
+
+TARGET="${1:-}"
+[ -n "$TARGET" ] || { echo "usage: $0 user@host   e.g. $0 ryan@mac-mini.local"; exit 1; }
+HERE="$(cd "$(dirname "$0")" && pwd)"
+API_LABEL="com.ryanxu.mini-admin-api"
+HEARTBEAT_LABEL="com.ryanxu.mini-admin-heartbeat"
+
+say() { printf "\n\033[1m== %s\033[0m\n" "$1"; }
+ok()  { printf "   \xe2\x9c\x93 %s\n" "$1"; }
+bad() { printf "   \xe2\x9c\x97 %s\n" "$1"; }
+
+say "0. Reachable?"
+ssh "$TARGET" true 2>/dev/null || { bad "cannot ssh to $TARGET"; exit 1; }
+REMOTE_HOME="$(ssh "$TARGET" 'echo $HOME')"
+ok "$TARGET  (home: $REMOTE_HOME)"
+
+say "1. jobstate.py / hc-ping.sh already installed?"
+ssh "$TARGET" "test -x ~/bin/jobstate.py && test -x ~/bin/hc-ping.sh" \
+  || { bad "~/bin/jobstate.py or ~/bin/hc-ping.sh missing -- run ./install-watchdog.sh $TARGET first"; exit 1; }
+ok "~/bin/jobstate.py and ~/bin/hc-ping.sh present"
+
+say "2. Install the scripts"
+ssh "$TARGET" "mkdir -p ~/bin ~/Library/Logs ~/Library/LaunchAgents"
+scp -q "$HERE/control_api.py" "$HERE/jobs_registry.py" "$HERE/mini_admin_heartbeat.py" "$TARGET:bin/"
+ssh "$TARGET" "chmod +x ~/bin/control_api.py ~/bin/mini_admin_heartbeat.py"
+ok "~/bin/control_api.py, ~/bin/jobs_registry.py, ~/bin/mini_admin_heartbeat.py"
+
+say "3. Install both LaunchAgent plists"
+for LABEL in "$API_LABEL" "$HEARTBEAT_LABEL"; do
+    sed "s#__HOME__#$REMOTE_HOME#g" "$HERE/launchd/$LABEL.plist" > "/tmp/$LABEL.plist"
+    scp -q "/tmp/$LABEL.plist" "$TARGET:Library/LaunchAgents/$LABEL.plist"
+    rm -f "/tmp/$LABEL.plist"
+    ssh "$TARGET" "plutil -lint ~/Library/LaunchAgents/$LABEL.plist" >/dev/null
+    ok "$LABEL.plist written and valid"
+done
+
+say "Done -- nothing started"
+cat <<EOF
+   Installed, not loaded. launchctl bootstrap each one by hand when you're
+   ready to actually open the port and start polling it:
+
+     ssh $TARGET "launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/$API_LABEL.plist"
+     ssh $TARGET "launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/$HEARTBEAT_LABEL.plist"
+
+   Then check both actually loaded:
+
+     ssh $TARGET "launchctl print gui/\$(id -u)/$API_LABEL | head -5"
+     ssh $TARGET "launchctl print gui/\$(id -u)/$HEARTBEAT_LABEL | head -5"
+
+   And add mini-admin-api to healthchecks.io's Tier 1 list (same place the
+   other Tier 1 checks live -- see MAC-MINI-SETUP-STATUS.md) so the mini
+   going dark reads as a problem from outside the box too, not just from
+   mini_admin_heartbeat.py's own jobstate.py write.
+EOF
+echo
