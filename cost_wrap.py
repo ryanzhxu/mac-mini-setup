@@ -26,7 +26,12 @@ prefixed `"time: "` and none of the child's own output can be mistaken for
 `time`'s rusage stats, so stderr is captured via a pipe and replayed to the
 real stderr with any line starting with `"time: "` dropped -- the wrapped
 command's own stderr content passes through unchanged, just no longer
-streamed live (buffered until the process exits).
+streamed live (buffered until the process exits). That pipe decodes as text
+with `errors="replace"` -- a wrapped command is free to write whatever bytes
+it wants to its own stderr (non-UTF-8, truncated multi-byte sequences,
+binary diagnostics), and none of that is cost_wrap.py's business to validate;
+the real exit code must come through regardless, so invalid bytes become
+U+FFFD instead of raising UnicodeDecodeError and losing it.
 
 Writes are atomic (temp file + os.replace), matching jobstate.py's write(),
 so a crash mid-write can't leave a truncated/unparseable cost file.
@@ -109,7 +114,7 @@ def main(argv):
     try:
         completed = subprocess.run(
             ["/usr/bin/time", "-l", "-o", stats_path] + command,
-            stderr=subprocess.PIPE, text=True)
+            stderr=subprocess.PIPE, text=True, errors="replace")
         stats = parse_time_output(Path(stats_path).read_text())
     finally:
         os.unlink(stats_path)

@@ -54,6 +54,28 @@ def test_cost_wrap_filters_time_diagnostics_on_abnormal_termination(tmp_home, mo
     assert "time: signal" not in captured.err
 
 
+def test_cost_wrap_survives_invalid_utf8_on_wrapped_command_stderr(tmp_home, monkeypatch, capfd):
+    """A wrapped command is free to write non-UTF-8 bytes to its own stderr
+    (a binary diagnostic dump, a non-ASCII tool, a truncated multi-byte
+    sequence). cost_wrap.py pipes that stderr through `text=True` decoding
+    to filter out /usr/bin/time's own "time: " diagnostic lines -- strict
+    decoding would raise UnicodeDecodeError inside subprocess.run() itself,
+    before the OSError guard around the cost-file write even runs, losing
+    the wrapped command's real exit code. It must never crash, and the real
+    exit code must always come through.
+    """
+    monkeypatch.setenv("HOME", str(tmp_home))
+    probe = Path(__file__).parent / "invalid_utf8_probe.py"
+    result = subprocess.run([sys.executable, COST_WRAP, "spike-test", "--",
+                              sys.executable, str(probe)])
+    assert result.returncode == 7
+    captured = capfd.readouterr()
+    assert "Traceback" not in captured.err
+    assert "bad-bytes" in captured.err
+    data = json.loads((tmp_home / ".jobcost" / "spike-test.json").read_text())
+    assert data["exit_code"] == 7
+
+
 def test_cost_wrap_sanitizes_unsafe_job_id_and_still_returns_real_exit_code(tmp_home, monkeypatch):
     """A job_id containing "/" must not crash the wrapper (COST_DIR.mkdir()
     only creates ~/.jobcost itself, not nested subdirectories) and, above
