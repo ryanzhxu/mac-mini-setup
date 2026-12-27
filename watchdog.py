@@ -36,6 +36,7 @@ Usage:
 import json
 import os
 import plistlib
+import re
 import shutil
 import smtplib
 import socket
@@ -353,6 +354,32 @@ def host_health():
     return problems, summary, facts
 
 
+def disabled_labels():
+    """Labels deliberately turned off via `launchctl disable`, not crashed.
+
+    `launchctl print-disabled gui/<uid>/` lists EVERY label launchd has ever
+    formed an opinion on, including ones that are currently enabled again --
+    re-enabling a previously-disabled label does not remove it from this
+    list, it just flips its recorded value back to false. So presence in the
+    output proves nothing; only the boolean next to it does. Called once per
+    launchagent_health() run, not once per plist, so a dozen installed
+    agents cost one subprocess call here instead of twelve.
+    """
+    try:
+        result = subprocess.run(
+            ["launchctl", "print-disabled", "gui/%d/" % os.getuid()],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        # Same spirit as the per-plist launchctl check below: we could not
+        # even ask the question, so assume nothing is disabled rather than
+        # risk excusing a genuinely broken job.
+        return set()
+    if result.returncode != 0:
+        return set()
+    return {match.group(1) for match in
+            re.finditer(r'"([^"]+)"\s*=>\s*true', result.stdout)}
+
+
 def launchagent_health():
     """Check that every LaunchAgent we installed is actually loaded.
 
@@ -362,11 +389,18 @@ def launchagent_health():
     exists yet" unless something checks launchd directly, independent of
     whatever the job itself may or may not have written. This is that check.
 
+    A label that is installed but not loaded is not automatically broken,
+    though: the dashboard can deliberately turn a job off with `launchctl
+    disable` + `bootout`, and that must read as "expected off", not as the
+    same alert a crash would produce.
+
     Returns (problems, summary) in the same shape as host_health().
     """
     problems, summary = [], []
     if not LAUNCHAGENT_DIR.is_dir():
         return problems, summary
+
+    disabled = disabled_labels()
 
     for path in sorted(LAUNCHAGENT_DIR.glob(LAUNCHAGENT_PREFIX + "*.plist")):
         try:
@@ -398,6 +432,8 @@ def launchagent_health():
             continue
         if result.returncode == 0:
             summary.append("%s: loaded" % label)
+        elif label in disabled:
+            summary.append("%s: disabled (expected off)" % label)
         else:
             problems.append(("launchagent:" + label,
                              "%s — plist is installed at %s but NOT loaded in "
