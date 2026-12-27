@@ -50,10 +50,16 @@ ssh "$TARGET" "mkdir -p ~/bin ~/Library/Logs ~/Library/LaunchAgents"
 # here -- install-watchdog.sh deploys watchdog.py too, but this script must
 # not assume it was re-run after watchdog.py last changed, and cost_wrap.py
 # is the sole writer of ~/.jobcost (no other installer deploys it at all).
+# status_email.py and monitor_email.py are watchdog.py's own module-level
+# imports -- deploying watchdog.py without them leaves `import watchdog`
+# failing on the target, which the verification step below would otherwise
+# blame on control_api.py. install-watchdog.sh deploys monitor_email.py but
+# not status_email.py; don't assume either was deployed by it.
 scp -q "$HERE/control_api.py" "$HERE/jobs_registry.py" "$HERE/mini_admin_heartbeat.py" \
-    "$HERE/cost_wrap.py" "$HERE/watchdog.py" "$TARGET:bin/"
+    "$HERE/cost_wrap.py" "$HERE/watchdog.py" "$HERE/status_email.py" "$HERE/monitor_email.py" \
+    "$TARGET:bin/"
 ssh "$TARGET" "chmod +x ~/bin/control_api.py ~/bin/mini_admin_heartbeat.py ~/bin/cost_wrap.py ~/bin/watchdog.py"
-ok "~/bin/control_api.py, ~/bin/jobs_registry.py, ~/bin/mini_admin_heartbeat.py, ~/bin/cost_wrap.py, ~/bin/watchdog.py"
+ok "~/bin/control_api.py, ~/bin/jobs_registry.py, ~/bin/mini_admin_heartbeat.py, ~/bin/cost_wrap.py, ~/bin/watchdog.py, ~/bin/status_email.py, ~/bin/monitor_email.py"
 
 say "3. Install both LaunchAgent plists"
 for LABEL in "$API_LABEL" "$HEARTBEAT_LABEL"; do
