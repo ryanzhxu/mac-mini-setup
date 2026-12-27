@@ -3,6 +3,8 @@ Verified registry of 12 LaunchAgent jobs on the mac-mini.
 Pulled directly from ~/Library/LaunchAgents/com.ryanxu.*.plist on 2026-12-26.
 """
 
+from __future__ import annotations
+
 JOBS = [
     {
         "job_id": "hktd-check",
