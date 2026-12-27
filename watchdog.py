@@ -461,6 +461,35 @@ def read_jobs():
     return jobs, unreadable
 
 
+def classify_job(data, now):
+    """Classify one job's state dict as "ok", "stale", "failing", or
+    "nosuccess".
+
+    The single decision tree behind assess()'s per-job alerting, extracted so
+    the mini-admin dashboard's job_status() can reuse it -- both read
+    DEFAULT_MAX_AGE/FAILURE_THRESHOLD off this same function, so the watchdog
+    and the dashboard can never disagree about the same job's status. Mirrors
+    assess()'s checks in the same order: no recorded success is "nosuccess";
+    past its max_age is "stale"; enough consecutive failures while still
+    within max_age is "failing"; otherwise "ok".
+    """
+    max_age = int(data.get("max_age_seconds") or DEFAULT_MAX_AGE)
+    last_success = parse_time(data.get("last_success"))
+    failures = int(data.get("consecutive_failures") or 0)
+
+    if last_success is None:
+        return "nosuccess"
+
+    age = (now - last_success).total_seconds()
+    if age > max_age:
+        return "stale"
+
+    if failures >= FAILURE_THRESHOLD:
+        return "failing"
+
+    return "ok"
+
+
 def assess(jobs, unreadable, now):
     """Classify every job. Returns (problems, healthy) as lists of strings."""
     problems, healthy = [], []
@@ -479,7 +508,9 @@ def assess(jobs, unreadable, now):
         failures = int(data.get("consecutive_failures") or 0)
         note = (data.get("note") or "").strip()
 
-        if last_success is None:
+        status = classify_job(data, now)
+
+        if status == "nosuccess":
             problems.append((
                 "nosuccess:" + key,
                 "%s — has never recorded a success (expected at least every %s)"
@@ -488,7 +519,8 @@ def assess(jobs, unreadable, now):
             continue
 
         age = (now - last_success).total_seconds()
-        if age > max_age:
+
+        if status == "stale":
             detail = "%s — last success %s ago, expected every %s" % (
                 name, human(age), human(max_age))
             if last_failure and last_failure > last_success:
@@ -500,7 +532,7 @@ def assess(jobs, unreadable, now):
             problems.append(("stale:" + key, detail))
             continue
 
-        if failures >= FAILURE_THRESHOLD:
+        if status == "failing":
             detail = "%s — %d consecutive failures (last success %s ago)" % (
                 name, failures, human(age))
             if note:
