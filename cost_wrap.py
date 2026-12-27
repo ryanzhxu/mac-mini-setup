@@ -13,10 +13,20 @@ The tricky part is `/usr/bin/time -l`'s own stats and the wrapped command's
 real stderr naturally land on the same fd, interleaved -- if we captured
 combined stderr to parse it, the job's actual error output would get mixed
 with timing noise before it ever reached its log file. BSD `/usr/bin/time`
-avoids that split without any fd juggling: `-o file` tells `time` to write
-its own stats to `file` instead of stderr, leaving the wrapped command's
-stdout/stderr completely untouched (inherited straight through to the
-caller). Verified directly against this machine's /usr/bin/time.
+avoids most of that split without any fd juggling: `-o file` tells `time` to
+write its *stats* to `file` instead of stderr. But `-o` does not cover
+`time`'s own diagnostic text: per `man time`, "If utility terminated
+abnormally, a warning message is output to stderr" unconditionally -- verified
+directly on this machine (`/usr/bin/time -l -o f sh -c 'kill -9 $$'`) that
+`-o` leaves "time: command terminated abnormally" / "time: signal: ..." (and,
+for an exec failure, "time: <path>: No such file or directory") sitting on
+the real stderr fd, mixed with any real output the wrapped command itself
+managed to write before dying. Every one of those diagnostic lines is
+prefixed `"time: "` and none of the child's own output can be mistaken for
+`time`'s rusage stats, so stderr is captured via a pipe and replayed to the
+real stderr with any line starting with `"time: "` dropped -- the wrapped
+command's own stderr content passes through unchanged, just no longer
+streamed live (buffered until the process exits).
 
 Writes are atomic (temp file + os.replace), matching jobstate.py's write(),
 so a crash mid-write can't leave a truncated/unparseable cost file.
@@ -54,6 +64,31 @@ def parse_time_output(raw):
     return {"duration_seconds": duration_seconds, "peak_memory_bytes": peak_memory_bytes}
 
 
+def sanitize_job_id(job_id):
+    """Match jobstate.py's path_for(): strip to filename-safe characters only.
+
+    Keeps a malformed job_id (e.g. containing "/") from ever reaching
+    Path.write_text() as a nested, non-existent path.
+    """
+    safe = "".join(c for c in job_id if c.isalnum() or c in "-_.")
+    return safe or "unknown"
+
+
+def forward_filtered_stderr(raw):
+    """Write raw to the real stderr, dropping /usr/bin/time's own diagnostic lines.
+
+    `-o` moves `time`'s rusage stats out of stderr, but not the "command
+    terminated abnormally" / "signal: ..." warning it prints on a crash or
+    signal kill -- that always lands on stderr, prefixed "time: ". Everything
+    else is the wrapped command's own output and must pass through unchanged.
+    """
+    if not raw:
+        return
+    kept = [line for line in raw.split("\n") if not line.startswith("time: ")]
+    sys.stderr.write("\n".join(kept))
+    sys.stderr.flush()
+
+
 def write(path, data):
     COST_DIR.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -72,10 +107,14 @@ def main(argv):
     stats_fd, stats_path = tempfile.mkstemp(prefix="cost_wrap_", suffix=".time")
     os.close(stats_fd)
     try:
-        completed = subprocess.run(["/usr/bin/time", "-l", "-o", stats_path] + command)
+        completed = subprocess.run(
+            ["/usr/bin/time", "-l", "-o", stats_path] + command,
+            stderr=subprocess.PIPE, text=True)
         stats = parse_time_output(Path(stats_path).read_text())
     finally:
         os.unlink(stats_path)
+
+    forward_filtered_stderr(completed.stderr)
 
     data = {
         "duration_seconds": stats["duration_seconds"],
@@ -83,7 +122,13 @@ def main(argv):
         "exit_code": completed.returncode,
         "last_run": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    write(COST_DIR / (job_id + ".json"), data)
+    # The wrapped command's real exit code must survive even if the cost
+    # file can't be written (e.g. an unwritable ~/.jobcost) -- never let a
+    # bookkeeping failure swallow it.
+    try:
+        write(COST_DIR / (sanitize_job_id(job_id) + ".json"), data)
+    except OSError as exc:
+        print("cost_wrap: could not write cost file: %s" % exc, file=sys.stderr)
     return completed.returncode
 
 

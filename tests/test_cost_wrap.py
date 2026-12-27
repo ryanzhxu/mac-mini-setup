@@ -36,3 +36,37 @@ def test_cost_wrap_does_not_pollute_wrapped_command_stderr(tmp_home, monkeypatch
     captured = capfd.readouterr()
     assert "real-error" in captured.err
     assert "maximum resident set size" not in captured.err
+
+
+def test_cost_wrap_filters_time_diagnostics_on_abnormal_termination(tmp_home, monkeypatch, capfd):
+    """/usr/bin/time -l's own "command terminated abnormally" / "signal: ..."
+    warning is written straight to stderr regardless of -o (per `man time`),
+    so a wrapped command that is killed by a signal must still reach the real
+    stderr with its own output intact and time's diagnostic lines stripped.
+    """
+    monkeypatch.setenv("HOME", str(tmp_home))
+    crash_probe = Path(__file__).parent / "crash_probe.py"
+    subprocess.run([sys.executable, COST_WRAP, "spike-test", "--",
+                     sys.executable, str(crash_probe)])
+    captured = capfd.readouterr()
+    assert "crash-error" in captured.err
+    assert "time: command terminated abnormally" not in captured.err
+    assert "time: signal" not in captured.err
+
+
+def test_cost_wrap_sanitizes_unsafe_job_id_and_still_returns_real_exit_code(tmp_home, monkeypatch):
+    """A job_id containing "/" must not crash the wrapper (COST_DIR.mkdir()
+    only creates ~/.jobcost itself, not nested subdirectories) and, above
+    all, must never cause the wrapped command's real exit code to be lost.
+    """
+    monkeypatch.setenv("HOME", str(tmp_home))
+    rc = subprocess.run(
+        [sys.executable, COST_WRAP, "bad/job/id", "--",
+         sys.executable, "-c", "import sys; sys.exit(3)"],
+    ).returncode
+    assert rc == 3
+    jobcost_files = list((tmp_home / ".jobcost").glob("*.json"))
+    assert len(jobcost_files) == 1
+    assert "/" not in jobcost_files[0].name
+    data = json.loads(jobcost_files[0].read_text())
+    assert data["exit_code"] == 3
