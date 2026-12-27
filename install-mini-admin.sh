@@ -45,9 +45,15 @@ ok "~/bin/jobstate.py and ~/bin/hc-ping.sh present"
 
 say "2. Install the scripts"
 ssh "$TARGET" "mkdir -p ~/bin ~/Library/Logs ~/Library/LaunchAgents"
-scp -q "$HERE/control_api.py" "$HERE/jobs_registry.py" "$HERE/mini_admin_heartbeat.py" "$TARGET:bin/"
-ssh "$TARGET" "chmod +x ~/bin/control_api.py ~/bin/mini_admin_heartbeat.py"
-ok "~/bin/control_api.py, ~/bin/jobs_registry.py, ~/bin/mini_admin_heartbeat.py"
+# cost_wrap.py and watchdog.py are both hard dependencies of control_api.py
+# (classify_job(), disabled_labels()) even though neither has its own plist
+# here -- install-watchdog.sh deploys watchdog.py too, but this script must
+# not assume it was re-run after watchdog.py last changed, and cost_wrap.py
+# is the sole writer of ~/.jobcost (no other installer deploys it at all).
+scp -q "$HERE/control_api.py" "$HERE/jobs_registry.py" "$HERE/mini_admin_heartbeat.py" \
+    "$HERE/cost_wrap.py" "$HERE/watchdog.py" "$TARGET:bin/"
+ssh "$TARGET" "chmod +x ~/bin/control_api.py ~/bin/mini_admin_heartbeat.py ~/bin/cost_wrap.py ~/bin/watchdog.py"
+ok "~/bin/control_api.py, ~/bin/jobs_registry.py, ~/bin/mini_admin_heartbeat.py, ~/bin/cost_wrap.py, ~/bin/watchdog.py"
 
 say "3. Install both LaunchAgent plists"
 for LABEL in "$API_LABEL" "$HEARTBEAT_LABEL"; do
@@ -57,6 +63,21 @@ for LABEL in "$API_LABEL" "$HEARTBEAT_LABEL"; do
     ssh "$TARGET" "plutil -lint ~/Library/LaunchAgents/$LABEL.plist" >/dev/null
     ok "$LABEL.plist written and valid"
 done
+
+say "4. Does control_api.py actually import under the real interpreter?"
+# The whole point of this check: pytest on the MacBook runs under a newer
+# Python than the mini's /usr/bin/python3 (3.9.6 as of writing). A module
+# using 3.10+-only syntax (PEP 604 `X | Y` annotations, match/case, ...)
+# imports fine under pytest and then crash-loops the instant launchd starts
+# it for real -- this is exactly what happened with jobs_registry.py's
+# `dict | None` before it was fixed. Catches that class of bug before
+# anything is ever bootstrapped, not after.
+if ssh "$TARGET" "/usr/bin/python3 -c 'import sys; sys.path.insert(0, \"$REMOTE_HOME/bin\"); import control_api'"; then
+    ok "control_api.py imports cleanly under /usr/bin/python3"
+else
+    bad "control_api.py FAILED TO IMPORT under /usr/bin/python3 -- the API will crash-loop if bootstrapped. Do not start it until this is fixed."
+    exit 1
+fi
 
 say "Done -- nothing started"
 cat <<EOF
