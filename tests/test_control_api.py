@@ -26,14 +26,14 @@ def test_jobs_with_no_jobstate_key_report_no_heartbeat(tmp_home, monkeypatch):
     """
     monkeypatch.setenv("HOME", str(tmp_home))
     from control_api import job_status
-    status = job_status(job_by_id("refurb-digest"))
+    status = job_status(job_by_id("refurb-digest"), disabled=set())
     assert status["status"] == "no-heartbeat"
 
 
 def test_jobs_with_jobstate_reuse_watchdog_classify(tmp_home, write_jobstate):
     from control_api import job_status
     write_jobstate("hktd-check", last_success=now_iso(), consecutive_failures=0, max_age_seconds=1800)
-    status = job_status(job_by_id("hktd-check"))
+    status = job_status(job_by_id("hktd-check"), disabled=set())
     assert status["status"] == "ok"
 
 
@@ -49,7 +49,7 @@ def test_jobstate_missing_file_reports_warn_not_crash(tmp_home, monkeypatch):
     """
     monkeypatch.setenv("HOME", str(tmp_home))
     from control_api import job_status
-    status = job_status(job_by_id("hktd-check"))
+    status = job_status(job_by_id("hktd-check"), disabled=set())
     assert status["status"] == "warn"
 
 
@@ -77,17 +77,105 @@ def test_job_status_merges_jobcost_fields(tmp_home, write_jobstate, write_jobcos
     from control_api import job_status
     write_jobstate("hktd-check", last_success=now_iso(), consecutive_failures=0, max_age_seconds=1800)
     write_jobcost("hktd-check", duration_seconds=1.5, peak_memory_bytes=4096, last_run=now_iso())
-    status = job_status(job_by_id("hktd-check"))
+    status = job_status(job_by_id("hktd-check"), disabled=set())
     assert status["duration_seconds"] == 1.5
     assert status["peak_memory_bytes"] == 4096
+
+
+# --- I1: last_run must be whichever of last_success/last_failure is
+# actually more recent, not last_success whenever it's merely truthy -----
+
+def test_last_run_reports_the_later_failure_when_it_comes_after_success(tmp_home, write_jobstate):
+    """A job that succeeded at T, then failed at T+1h, must report the
+    failure's timestamp -- `last_success or last_failure` always picked
+    last_success whenever truthy, hiding a failure that happened after it.
+    classify_job still reports "ok" here (consecutive_failures=1 is below
+    FAILURE_THRESHOLD), so last_run is the only place this would surface.
+    """
+    from control_api import job_status
+    now = datetime.now(timezone.utc)
+    earlier_success = (now - timedelta(hours=1)).isoformat(timespec="seconds")
+    later_failure = now.isoformat(timespec="seconds")
+    write_jobstate(
+        "hktd-check",
+        last_success=earlier_success,
+        last_failure=later_failure,
+        consecutive_failures=1,
+        max_age_seconds=1800,
+    )
+    status = job_status(job_by_id("hktd-check"), disabled=set())
+    assert status["last_run"] == later_failure
+
+
+def test_last_run_falls_back_to_only_last_success(tmp_home, write_jobstate):
+    from control_api import job_status
+    only_success = now_iso()
+    write_jobstate("hktd-check", last_success=only_success, consecutive_failures=0, max_age_seconds=1800)
+    status = job_status(job_by_id("hktd-check"), disabled=set())
+    assert status["last_run"] == only_success
+
+
+def test_last_run_falls_back_to_only_last_failure(tmp_home, write_jobstate):
+    """A job that has only ever failed (never a recorded success) still
+    needs a last_run -- classify_job reports "nosuccess" here, but the
+    dashboard should still show when the one attempt that happened, happened.
+    """
+    from control_api import job_status
+    only_failure = now_iso()
+    write_jobstate("hktd-check", last_failure=only_failure, consecutive_failures=1, max_age_seconds=1800)
+    status = job_status(job_by_id("hktd-check"), disabled=set())
+    assert status["last_run"] == only_failure
 
 
 def test_job_status_without_jobcost_reports_none(tmp_home, write_jobstate):
     from control_api import job_status
     write_jobstate("hktd-check", last_success=now_iso(), consecutive_failures=0, max_age_seconds=1800)
-    status = job_status(job_by_id("hktd-check"))
+    status = job_status(job_by_id("hktd-check"), disabled=set())
     assert status["duration_seconds"] is None
     assert status["peak_memory_bytes"] is None
+
+
+# --- C2: a disabled job must report "off", never the false WARN -------
+#
+# classify_job() has no disabled-awareness: once a deliberately-disabled
+# job's stale state file ages past max_age_seconds, it returns "stale",
+# which _CLASSIFY_TO_STATUS maps to "warn" -- indistinguishable from a
+# genuinely broken job. job_status() must catch this before it reaches the
+# dashboard, the same way watchdog.py's launchagent_health() already does
+# on the email path.
+
+def test_job_status_disabled_job_reports_off_not_warn(tmp_home, write_jobstate, monkeypatch):
+    from control_api import job_status
+    job = job_by_id("hktd-check")
+    stale_success = (datetime.now(timezone.utc) - timedelta(hours=100)).isoformat(timespec="seconds")
+    write_jobstate("hktd-check", last_success=stale_success, consecutive_failures=0, max_age_seconds=1800)
+    # Would classify as "stale" -> "warn" if job_status() did not check
+    # disabled state first. monkeypatching watchdog.disabled_labels (rather
+    # than passing `disabled=` directly) exercises job_status()'s own
+    # default-computation path, not just the override argument.
+    monkeypatch.setattr(watchdog, "disabled_labels", lambda: {job["label"]})
+    status = job_status(job)
+    assert status["status"] == "off"
+
+
+def test_get_jobs_calls_disabled_labels_exactly_once_not_per_job(client, monkeypatch):
+    """GET /jobs lists all 12 jobs. disabled_labels() shells out to
+    `launchctl print-disabled` -- it must be called once for the whole
+    response, not once per job, the same way watchdog.py's own
+    launchagent_health() already does it.
+    """
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(control_api.subprocess, "run", fake_run)
+    resp = client.get("/jobs")
+    assert resp.status_code == 200
+    assert len(resp.json()) == 12
+    print_disabled_calls = [c for c in calls if len(c) > 1 and c[1] == "print-disabled"]
+    assert len(print_disabled_calls) == 1
 
 
 def test_get_jobs_endpoint_returns_all_twelve(client):

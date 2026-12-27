@@ -17,6 +17,8 @@ watchdog.py and jobstate.py: this must keep working if uv, a managed Python,
 or a venv breaks.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import plistlib
@@ -36,8 +38,8 @@ PORT = 8765
 DEFAULT_LOG_LINES = 200
 
 # classify_job()'s four problem/ok states collapse to the dashboard's smaller
-# status vocabulary -- "off" is reserved for a job deliberately disabled
-# (Task 5's enable/disable routes), not produced here.
+# status vocabulary -- "off" is handled separately in job_status() below,
+# from watchdog.disabled_labels(), not produced here.
 _CLASSIFY_TO_STATUS = {
     "ok": "ok",
     "stale": "warn",
@@ -46,12 +48,33 @@ _CLASSIFY_TO_STATUS = {
 }
 
 
-def job_status(job: dict) -> dict:
+def _latest_timestamp(success, failure):
+    """Whichever of two ISO timestamp strings is more recent, tolerating a
+    missing value on either side.
+
+    A job that succeeded, then later failed, must report the failure's
+    timestamp as its last run -- `success or failure` always picked
+    `success` whenever it was truthy, regardless of which actually happened
+    more recently, hiding a failure that came after the last success.
+    """
+    success_time = watchdog.parse_time(success)
+    failure_time = watchdog.parse_time(failure)
+    if success_time and failure_time:
+        return success if success_time >= failure_time else failure
+    return success or failure
+
+
+def job_status(job: dict, disabled: set | None = None) -> dict:
     """Assemble one job's current dashboard status.
 
     The one place status gets assembled, so both the routes below and Task
     5's mutation endpoints (which return fresh status after a toggle/run)
     share this exact logic instead of duplicating it.
+
+    `disabled` is the set of labels from watchdog.disabled_labels(). Pass it
+    in when the caller already computed it (GET /jobs, so a dozen jobs cost
+    one `launchctl print-disabled` call instead of twelve); left at the
+    default, this computes it itself, which is fine for a single-job caller.
 
     Jobs with jobstate_key=None (refurb-digest, bubblewaffle-menusync,
     watchdog) never write a heartbeat file by design, so they're reported
@@ -62,7 +85,17 @@ def job_status(job: dict) -> dict:
     about the same job's status. A jobstate_key that has no file yet (job
     provisioned but never run) reads as an empty state dict, which
     classify_job() already treats as "nosuccess" -- no separate case needed.
+
+    A deliberately disabled job (`launchctl disable`, Task 3/5) wins over
+    whatever classify_job() would have said: once max_age_seconds elapses
+    on a disabled job, classify_job() has no disabled-awareness and would
+    call it "stale" -- the exact false-WARN conflation watchdog.py's own
+    launchagent_health() exists to prevent on the email path. Checked last,
+    so it overrides "no-heartbeat" too.
     """
+    if disabled is None:
+        disabled = watchdog.disabled_labels()
+
     job_id = job["job_id"]
     jobstate_key = job["jobstate_key"]
 
@@ -82,7 +115,7 @@ def job_status(job: dict) -> dict:
         classification = watchdog.classify_job(data, datetime.now(timezone.utc))
         result["status"] = _CLASSIFY_TO_STATUS[classification]
         result["note"] = data.get("note") or None
-        result["last_run"] = data.get("last_success") or data.get("last_failure")
+        result["last_run"] = _latest_timestamp(data.get("last_success"), data.get("last_failure"))
 
     cost_path = Path.home() / ".jobcost" / (job_id + ".json")
     cost = jobstate.load(cost_path)
@@ -91,6 +124,9 @@ def job_status(job: dict) -> dict:
         result["peak_memory_bytes"] = cost.get("peak_memory_bytes")
         if not result["last_run"]:
             result["last_run"] = cost.get("last_run")
+
+    if job["label"] in disabled:
+        result["status"] = "off"
 
     return result
 
@@ -122,7 +158,11 @@ def _send_json(handler, status, payload):
 
 
 def _handle_list_jobs(handler, match, query):
-    _send_json(handler, 200, [job_status(job) for job in JOBS])
+    # One `launchctl print-disabled` call for all twelve jobs, not twelve --
+    # computed once here and threaded through, per job_status()'s own
+    # docstring on why that matters.
+    disabled = watchdog.disabled_labels()
+    _send_json(handler, 200, [job_status(job, disabled) for job in JOBS])
 
 
 def _handle_job_detail(handler, match, query):
@@ -173,7 +213,10 @@ def _handle_job_disable(handler, match, query):
         _send_json(handler, 502, {"error": disable_result.stderr})
         return
     _run_launchctl("bootout", target)
-    _send_json(handler, 200, job_status(job))
+    # We just disabled it -- pass that directly instead of asking launchctl
+    # print-disabled again, which would both waste a call and race against
+    # launchd's own bookkeeping of the change we just made.
+    _send_json(handler, 200, job_status(job, disabled={job["label"]}))
 
 
 def _handle_job_enable(handler, match, query):
@@ -194,7 +237,8 @@ def _handle_job_enable(handler, match, query):
         return
     plist_path = watchdog.LAUNCHAGENT_DIR / (job["label"] + ".plist")
     _run_launchctl("bootstrap", "gui/%d" % os.getuid(), str(plist_path))
-    _send_json(handler, 200, job_status(job))
+    # We just enabled it -- pass that directly, same reasoning as disable above.
+    _send_json(handler, 200, job_status(job, disabled=set()))
 
 
 def _handle_job_run(handler, match, query):
