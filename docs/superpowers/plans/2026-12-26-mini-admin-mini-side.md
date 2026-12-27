@@ -135,8 +135,10 @@ is excluded from the registry entirely — it isn't a real tracked job.
   reports to `jobstate.py` + `hc-ping.sh` like every other job here.
 - Create: `launchd/com.ryanxu.mini-admin-api.plist`,
   `launchd/com.ryanxu.mini-admin-heartbeat.plist`.
-- Create: `install-mini-admin.sh` — deploy script, same shape as
-  `install-watchdog.sh`.
+- Create: `install-mini-admin.sh` — deploy script; installs and verifies,
+  then stops short of starting anything, per `MAC-MINI-PROJECT-ROADMAP.md`'s
+  rule 4 (see Task 6 below — `install-watchdog.sh` is not the shape to copy
+  here, it auto-starts).
 - Create: `tests/test_jobs_registry.py`, `tests/test_cost_wrap.py`,
   `tests/test_watchdog_launchagent_health.py`, `tests/test_control_api.py`,
   `tests/test_mini_admin_heartbeat.py`.
@@ -568,12 +570,18 @@ paths (`~/bin/jobstate.py`, `~/bin/hc-ping.sh`), matching every other job's
 convention. `com.ryanxu.mini-admin-api.plist`: `RunAtLoad=true`,
 `KeepAlive=true` (long-running server, not scheduled), absolute path to
 `/usr/bin/python3` and `control_api.py`. `com.ryanxu.mini-admin-heartbeat.plist`:
-`StartInterval=300` (5 min), absolute paths. `install-mini-admin.sh`: same
-shape as `install-watchdog.sh` — `scp` the new files, `chmod +x`, write both
-plists with absolute paths substituted for `$HOME`, print the `launchctl
-bootstrap` commands without running them (per this repo's "nothing starts
-itself" convention), and remind the reader to add both checks to
-healthchecks.io's Tier 1 list (per `MAC-MINI-SETUP-STATUS.md`).
+`StartInterval=300` (5 min), absolute paths. `install-mini-admin.sh`: `scp`
+the new files, `chmod +x`, write both plists with absolute paths substituted
+for `$HOME`, print the `launchctl bootstrap` commands without running them —
+per `MAC-MINI-PROJECT-ROADMAP.md`'s rule 4, "Nothing starts itself"
+("[p]rovisioning scripts should install and verify, then stop, and print the
+one command that starts it"), **not** per `install-watchdog.sh`, which was
+wrongly cited here as the shape to copy: it actually runs
+`launchctl bootout`/`bootstrap` itself, as does `install-markdelete.sh` — a
+pre-existing inconsistency between those two scripts and the documented rule,
+caught during Task 6's review, not something to carry forward. Remind the
+reader to add both checks to healthchecks.io's Tier 1 list (per
+`MAC-MINI-SETUP-STATUS.md`).
 
 - [ ] **Step 4: Run tests to verify they pass**
 
