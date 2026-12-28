@@ -332,6 +332,8 @@ A merge that touches `web/` deploys through GitHub Actions, using the repository
 secret `CLOUDFLARE_DEPLOY_TOKEN` (the "Edit Cloudflare Workers" token template,
 limited to this account and `ryanxu.dev`).
 
+The first deploy, or a password change: `bash web/go-live.sh`.
+
 By hand, from `web/`, with `CLOUDFLARE_API_TOKEN` set to that deploy token and
 **never** the broad token that may already be in your shell.
 
