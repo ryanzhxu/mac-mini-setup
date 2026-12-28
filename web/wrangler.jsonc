@@ -4,7 +4,7 @@
   "name": "mini-admin",
   "account_id": "d44dbde9f9651ba103e8df4204017aec",
   "main": "src/worker.mjs",
-  "compatibility_date": "2026-12-01",
+  "compatibility_date": "2026-09-18",
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "mini.ryanxu.dev", "custom_domain": true }],
