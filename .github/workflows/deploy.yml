@@ -1,8 +1,13 @@
 name: deploy dashboard
 on:
   push:
-    branches: [monitoring-email-chassis]
+    branches: [main]
     paths: ["web/**"]
+  workflow_dispatch:  # re-run without an empty commit
+
+concurrency:
+  group: deploy-dashboard
+  cancel-in-progress: false  # queue deploys rather than cancel one halfway
 
 jobs:
   deploy:
