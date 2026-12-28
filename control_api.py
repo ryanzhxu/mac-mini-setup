@@ -24,6 +24,7 @@ import os
 import plistlib
 import re
 import subprocess
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,6 +39,10 @@ HOST = "127.0.0.1"
 PORT = 8765
 DEFAULT_LOG_LINES = 200
 MAX_LOG_LINES = 2000
+# A job told to stop can take a moment to leave launchd, and bootstrap fails
+# until it has. Kept well inside the Worker's 10 s patience.
+ENABLE_ATTEMPTS = 10
+ENABLE_RETRY_SECONDS = 0.5
 _WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 # classify_job()'s four problem/ok states collapse to the dashboard's smaller
@@ -185,11 +190,17 @@ def job_status(job: dict, disabled: set | None = None, pids: dict | None = None)
         if not result["last_run"]:
             result["last_run"] = cost.get("last_run")
 
+    loaded = job["label"] in pids
     if job["label"] in disabled:
         result["status"] = "off"
+    elif not loaded:
+        # launchd will not run it, however recent its last success -- and
+        # watchdog.py emails about exactly this.
+        result["status"] = "warn"
+        result["note"] = "not loaded in launchd"
 
     pid = pids.get(job["label"])
-    result["enabled"] = job["label"] not in disabled
+    result["enabled"] = loaded and job["label"] not in disabled
     result["running"] = pid is not None
     result["schedule"] = schedule_text(_read_plist(job))
     result["cpu_percent"] = result["rss_bytes"] = None
@@ -306,11 +317,11 @@ def _handle_job_disable(handler, match, query):
 
 
 def _handle_job_enable(handler, match, query):
-    """launchctl enable, then bootstrap to actually load it again.
+    """launchctl enable, then bootstrap until launchd actually lists the job.
 
-    Only `enable` failing is a real error (502): `bootstrap` on a job that's
-    already loaded legitimately returns non-zero and is not a problem, so its
-    exit code is ignored, same reasoning as disable/bootout above.
+    `bootstrap`'s exit code is not the test: it is non-zero both for a job
+    already loaded (fine) and for one still shutting down (not loaded, not
+    fine). Whether the label is listed tells them apart.
     """
     job = job_by_id(match.group("job_id"))
     if job is None:
@@ -322,9 +333,16 @@ def _handle_job_enable(handler, match, query):
         _send_json(handler, 502, {"error": enable_result.stderr})
         return
     plist_path = watchdog.LAUNCHAGENT_DIR / (job["label"] + ".plist")
-    _run_launchctl("bootstrap", "gui/%d" % os.getuid(), str(plist_path))
-    # We just enabled it -- pass that directly, same reasoning as disable above.
-    _send_json(handler, 200, job_status(job, disabled=set()))
+    for attempt in range(ENABLE_ATTEMPTS):
+        if attempt:
+            time.sleep(ENABLE_RETRY_SECONDS)
+        result = _run_launchctl("bootstrap", "gui/%d" % os.getuid(), str(plist_path))
+        pids = launchctl_pids()
+        if job["label"] in pids:
+            # We just enabled it -- pass that directly, same reasoning as disable above.
+            _send_json(handler, 200, job_status(job, disabled=set(), pids=pids))
+            return
+    _send_json(handler, 502, {"error": "job did not load: " + result.stderr.strip()})
 
 
 def _handle_job_run(handler, match, query):
@@ -340,6 +358,10 @@ def _handle_job_run(handler, match, query):
         return
     if job["label"] in watchdog.disabled_labels():
         _send_json(handler, 409, {"error": "job is disabled"})
+        return
+    # kickstart reports success even for a job that is on its way out.
+    if job["label"] not in launchctl_pids():
+        _send_json(handler, 409, {"error": "job is not loaded"})
         return
     result = _run_launchctl("kickstart", _gui_target(job["label"]))
     if result.returncode != 0:

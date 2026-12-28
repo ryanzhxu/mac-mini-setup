@@ -269,6 +269,16 @@ def client(tmp_home, monkeypatch):
         thread.join(timeout=5)
 
 
+_REAL_PIDS = control_api.launchctl_pids
+_ALL_LOADED = {job["label"]: None for job in control_api.JOBS}
+
+
+@pytest.fixture(autouse=True)
+def _all_jobs_loaded(monkeypatch):
+    monkeypatch.setattr(control_api, "launchctl_pids", lambda: dict(_ALL_LOADED))
+    monkeypatch.setattr(control_api, "ENABLE_RETRY_SECONDS", 0, raising=False)
+
+
 class _FakeLaunchctl:
     """Stands in for subprocess.run wherever control_api calls
     `launchctl ...`. Records every call's full argv list and returns a
@@ -437,6 +447,7 @@ def fake_box(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
 
     monkeypatch.setattr(control_api.subprocess, "run", fake_run)
+    monkeypatch.setattr(control_api, "launchctl_pids", _REAL_PIDS)
 
 
 def test_running_and_schedule_come_from_launchd(client, fake_box):
@@ -475,3 +486,35 @@ def test_log_tail_is_capped(client, tmp_home):
     assert len(lines) == 2000
     assert lines[0].startswith("line 1000 ")
     assert lines[-1].startswith("line 2999 ")
+
+
+# -- a job launchd has dropped must not look healthy -----------------------
+
+def test_a_job_launchd_has_not_loaded_is_warn_and_off(client, write_jobstate, monkeypatch):
+    write_jobstate("hktd-check", last_success=now_iso(), max_age_seconds=900)
+    monkeypatch.setattr(control_api, "launchctl_pids", dict)
+    job = client.get("/jobs/hktd-check").json()
+    assert (job["status"], job["enabled"], job["note"]) == ("warn", False, "not loaded in launchd")
+
+
+def test_enable_retries_until_the_job_is_actually_loaded(client, fake_launchctl, monkeypatch):
+    answers = [{}, {}, {"com.ryanxu.hktd-check": None}]
+    monkeypatch.setattr(control_api, "launchctl_pids",
+                        lambda: answers.pop(0) if len(answers) > 1 else answers[0])
+    resp = client.post("/jobs/hktd-check/enable")
+    assert (resp.status_code, resp.json()["enabled"]) == (200, True)
+    assert len([c for c in fake_launchctl.calls if c[1] == "bootstrap"]) == 3
+
+
+def test_enable_reports_502_when_the_job_never_loads(client, fake_launchctl, monkeypatch):
+    monkeypatch.setattr(control_api, "launchctl_pids", dict)
+    resp = client.post("/jobs/hktd-check/enable")
+    assert resp.status_code == 502
+    assert "did not load" in resp.json()["error"]
+
+
+def test_run_refuses_a_job_that_is_not_loaded(client, fake_launchctl, monkeypatch):
+    monkeypatch.setattr(control_api, "launchctl_pids", dict)
+    resp = client.post("/jobs/hktd-check/run")
+    assert (resp.status_code, resp.json()) == (409, {"error": "job is not loaded"})
+    assert not any(c[1] == "kickstart" for c in fake_launchctl.calls)

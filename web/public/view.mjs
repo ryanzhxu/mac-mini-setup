@@ -27,6 +27,13 @@ function age(iso, nowMs) {
 const seconds = (s) => (s == null ? DASH : `${s < 10 ? s.toFixed(1) : Math.round(s)}s`);
 const megabytes = (b) => (b == null ? DASH : `${Math.round(b / 1048576)} MB`);
 
+// A job that writes no heartbeat has no record to read: blank, not "never".
+function lastRun(job, continuous, nowMs) {
+  if (continuous && job.running) return "running";
+  if (job.status === "no-heartbeat" && !job.last_run) return DASH;
+  return age(job.last_run, nowMs);
+}
+
 function toRow(job, nowMs) {
   const continuous = job.schedule === "continuous";
   return {
@@ -34,7 +41,7 @@ function toRow(job, nowMs) {
     project: job.project,
     schedule: job.schedule ?? DASH,
     statusLabel: STATUS.get(job.status) ?? "NO DATA",
-    lastRun: continuous && job.running ? "running" : age(job.last_run, nowMs),
+    lastRun: lastRun(job, continuous, nowMs),
     duration: seconds(job.duration_seconds),
     memory: megabytes(continuous ? job.rss_bytes : job.peak_memory_bytes),
     enabled: job.enabled === true,

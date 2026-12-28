@@ -17,9 +17,22 @@ function readSession(request) {
   return /(?:^|;\s*)session=([^;]*)/.exec(request.headers.get("Cookie") ?? "")?.[1];
 }
 
+// Who to throttle. One IPv6 subscriber holds a whole /64, so the full address
+// would give a guesser a fresh allowance for every attempt.
+function throttleKey(address) {
+  if (!address.includes(":")) return address;
+  const [head, tail] = address.split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const rest = tail ? tail.split(":") : [];
+    groups.push(...Array(Math.max(0, 8 - groups.length - rest.length)).fill("0"), ...rest);
+  }
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":");
+}
+
 async function login(request, env) {
   // Throttle before looking at the password, so guessing stays slow.
-  const key = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const key = throttleKey(request.headers.get("CF-Connecting-IP") ?? "unknown");
   if (!(await env.LOGIN_LIMIT.limit({ key })).success) return json({ error: "too many attempts" }, 429);
   const body = await request.json().catch(() => null);
   if (!(await passwordMatches(body?.password, env.DASHBOARD_PASSWORD))) {

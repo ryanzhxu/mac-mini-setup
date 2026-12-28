@@ -69,3 +69,9 @@ test("the page never builds HTML from data", () => {
   const source = readFileSync(new URL("../public/app.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
 });
+
+test("a job that writes no heartbeat does not claim it never ran", () => {
+  assert.equal(row({ status: "no-heartbeat", last_run: null }).lastRun, "—");
+  assert.equal(row({ status: "off", last_run: null }).lastRun, "never");
+  assert.equal(row({ status: "no-heartbeat", last_run: "2026-12-28T11:58:00+00:00" }).lastRun, "2m ago");
+});

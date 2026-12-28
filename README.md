@@ -335,13 +335,19 @@ limited to this account and `ryanxu.dev`).
 By hand, from `web/`, with `CLOUDFLARE_API_TOKEN` set to that deploy token and
 **never** the broad token that may already be in your shell.
 
-The API on the mini is separate: `./install-mini-admin.sh mini`.
+The API on the mini is separate. The installer only copies files, and an agent
+that is already loaded keeps running the old code until you restart it:
+
+    ./install-mini-admin.sh mini
+    ssh mini 'launchctl kickstart -k gui/$(id -u)/com.ryanxu.mini-admin-api'
+
+Do this before deploying a page that needs new API fields.
 
 ### Secrets (`wrangler secret put <NAME>`, from `web/`)
 
 | Name | What it is |
 |---|---|
-| `DASHBOARD_PASSWORD` | the password you type |
+| `DASHBOARD_PASSWORD` | the password you type. **Long and random** (a password manager's): there is no second factor, and the throttle only slows guessing |
 | `SESSION_SECRET` | random; signs the 30-day session (`openssl rand -hex 32`) |
 | `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET` | Access service token `mini-admin-worker`, **expires 2027-12-28** |
 

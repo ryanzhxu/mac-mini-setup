@@ -9,6 +9,7 @@ let usage = null;
 let openId = null;
 let log = { id: null, lines: null, requested: 200 };
 const busy = new Set(); // job ids with a change in flight
+let generation = 0; // bumped by each refresh and sign-out; older replies are dropped
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -45,6 +46,7 @@ async function api(path, options) {
 }
 
 function showLogin() {
+  generation++;
   view = null;
   closePanel();
   $("app").hidden = true;
@@ -72,15 +74,18 @@ function toast(message) {
 }
 
 async function refresh() {
+  const mine = ++generation;
   let jobs;
   try {
     jobs = await api("/api/jobs");
     if (!Array.isArray(jobs)) throw new Unreachable("bad_response");
   } catch (error) {
-    if (error.message !== "signed out") showUnreachable(error.message);
+    if (mine !== generation) return;
+    showUnreachable(error.message);
     $("app").hidden = !$("login").hidden;
     return;
   }
+  if (mine !== generation) return;
   view = toView(jobs, Date.now());
   $("login").hidden = true;
   $("app").hidden = false;
@@ -257,7 +262,13 @@ $("login").addEventListener("submit", async (event) => {
   refreshUsage();
 });
 $("logout").addEventListener("click", async () => {
-  await api("/api/logout", { method: "POST" }).catch(() => {});
+  try {
+    await api("/api/logout", { method: "POST" });
+  } catch (error) {
+    // the cookie is still there, so showing the sign-in form would be a lie
+    if (error.message !== "signed out") toast("Sign out failed. You are still signed in.");
+    return;
+  }
   showLogin();
 });
 $("scrim").addEventListener("click", closePanel);

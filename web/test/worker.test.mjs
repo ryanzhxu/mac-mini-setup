@@ -151,3 +151,16 @@ test("logout clears the cookie", async () => {
   assert.equal(response.status, 204);
   assert.ok(response.headers.get("Set-Cookie").includes("Max-Age=0"));
 });
+
+test("guesses from one IPv6 /64 share a throttle; other networks do not", async () => {
+  const keys = [];
+  const e = env({ LOGIN_LIMIT: { limit: async ({ key }) => { keys.push(key); return { success: false }; } } });
+  for (const ip of [
+    "2001:db8:1:2::1", "2001:0db8:0001:0002:ffff:ffff:ffff:ffff", "2001:db8:1:3::1", "2001:db8::5", "203.0.113.7",
+  ]) {
+    await worker.fetch(new Request(PAGE + "/api/login", {
+      method: "POST", headers: { Origin: PAGE, "CF-Connecting-IP": ip }, body: "{}",
+    }), e);
+  }
+  assert.deepEqual(keys, ["2001:db8:1:2", "2001:db8:1:2", "2001:db8:1:3", "2001:db8:0:0", "203.0.113.7"]);
+});
