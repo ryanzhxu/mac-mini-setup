@@ -6,7 +6,7 @@
   ~/Library/LaunchAgents/. Do not edit the installed copy.
 
   RunAtLoad + KeepAlive, not a schedule: this is a long-running HTTP server
-  (control_api.py), not a one-shot job -- launchd restarts it if it dies.
+  (control_api.py), not a one-shot job - launchd restarts it if it dies.
   The companion com.ryanxu.mini-admin-heartbeat.plist is the scheduled job
   that proves it is actually answering on its port, since a process that is
   merely alive is not the same as one that responds.
