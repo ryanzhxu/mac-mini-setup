@@ -9,6 +9,7 @@ Same jobstate.py + hc-ping.sh convention, and stdlib-only under
 
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -18,6 +19,11 @@ URL = "http://127.0.0.1:20250/ready"
 NAME = "cloudflared-ssh"
 TIMEOUT_SECONDS = 5
 MAX_AGE_SECONDS = 900  # 5-minute cadence plus grace
+# Both jobs start together at login, so the first probe can beat the service:
+# after a boot the tunnel needed over a minute. Keep trying for 3 minutes before
+# calling it a failure, still inside the 5-minute cadence.
+ATTEMPTS = 19
+RETRY_SECONDS = 10
 
 JOBSTATE = Path.home() / "bin" / "jobstate.py"
 HC_PING = Path.home() / "bin" / "hc-ping.sh"
@@ -31,8 +37,17 @@ def tunnel_is_ready():
         return False
 
 
+def tunnel_becomes_ready():
+    for attempt in range(ATTEMPTS):
+        if attempt:
+            time.sleep(RETRY_SECONDS)
+        if tunnel_is_ready():
+            return True
+    return False
+
+
 def main():
-    ready = tunnel_is_ready()
+    ready = tunnel_becomes_ready()
     subprocess.run(
         ["/usr/bin/python3", str(JOBSTATE), "success" if ready else "failure",
          NAME, "--max-age", str(MAX_AGE_SECONDS)],

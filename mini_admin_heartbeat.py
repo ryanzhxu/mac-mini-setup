@@ -18,6 +18,7 @@ any project's venv.
 
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -25,6 +26,11 @@ from pathlib import Path
 URL = "http://127.0.0.1:8765/jobs"
 TIMEOUT_SECONDS = 5
 MAX_AGE_SECONDS = 900  # 5-minute cadence plus grace
+# Both jobs start together at login, so the first probe can beat the service:
+# after a boot the tunnel needed over a minute. Keep trying for 3 minutes before
+# calling it a failure, still inside the 5-minute cadence.
+ATTEMPTS = 19
+RETRY_SECONDS = 10
 
 JOBSTATE = Path.home() / "bin" / "jobstate.py"
 HC_PING = Path.home() / "bin" / "hc-ping.sh"
@@ -38,8 +44,17 @@ def api_is_alive():
         return False
 
 
+def api_comes_alive():
+    for attempt in range(ATTEMPTS):
+        if attempt:
+            time.sleep(RETRY_SECONDS)
+        if api_is_alive():
+            return True
+    return False
+
+
 def main():
-    if api_is_alive():
+    if api_comes_alive():
         subprocess.run(
             ["/usr/bin/python3", str(JOBSTATE), "success", "mini-admin-api",
              "--max-age", str(MAX_AGE_SECONDS)],
