@@ -42,6 +42,11 @@ def fake_urlopen_raising(exc):
     return _fake_urlopen
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_delay(monkeypatch):
+    monkeypatch.setattr(mini_admin_heartbeat, "RETRY_SECONDS", 0, raising=False)
+
+
 @pytest.fixture
 def _fake_subprocess(monkeypatch):
     """Patches mini_admin_heartbeat's subprocess.run and sorts every call
@@ -113,3 +118,21 @@ def test_heartbeat_reports_failure_on_url_error(
 
     assert fake_jobstate_calls[-1][:2] == ["failure", "mini-admin-api"]
     assert fake_hc_ping_calls[-1] == ["mini-admin-api", "1"]
+
+
+def test_heartbeat_waits_for_an_api_that_is_still_starting(
+        monkeypatch, fake_jobstate_calls, fake_hc_ping_calls):
+    answers = [ConnectionRefusedError(), ConnectionRefusedError(), _FakeResponse(200)]
+
+    def fake_urlopen(url, timeout=None):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    assert mini_admin_heartbeat.main() == 0
+
+    assert [c[0] for c in fake_jobstate_calls] == ["success"]
+    assert fake_hc_ping_calls == [["mini-admin-api", "0"]]
