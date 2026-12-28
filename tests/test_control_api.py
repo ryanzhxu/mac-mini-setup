@@ -1,5 +1,4 @@
 import os
-import plistlib
 import subprocess
 import threading
 import urllib.error
@@ -323,46 +322,6 @@ def fake_launchctl_enable_fails(monkeypatch):
     return fake
 
 
-class _FakePopen:
-    """Stands in for subprocess.Popen in the /run route -- records that it
-    was called and with what, but never spawns a real process.
-    """
-
-    def __init__(self):
-        self.called = False
-        self.calls = []
-
-    def __call__(self, args, **kwargs):
-        self.called = True
-        self.calls.append((args, kwargs))
-
-
-@pytest.fixture
-def fake_popen(monkeypatch, tmp_path):
-    """Patches subprocess.Popen AND points watchdog.LAUNCHAGENT_DIR at a
-    fixture plist (hktd-check only). The /run route reads a real plist file
-    via plistlib, so without repointing LAUNCHAGENT_DIR it would read the
-    real machine's ~/Library/LaunchAgents instead of a sandboxed one --
-    watchdog.LAUNCHAGENT_DIR is a module-level constant set once at import
-    time (see tests/test_watchdog_launchagent_health.py's identical
-    monkeypatch.setattr(watchdog, "LAUNCHAGENT_DIR", ...) pattern), so
-    patching $HOME alone would not be enough.
-    """
-    plist_dir = tmp_path / "LaunchAgents"
-    plist_dir.mkdir()
-    script_path = tmp_path / "fake-job-script.sh"
-    (plist_dir / "com.ryanxu.hktd-check.plist").write_bytes(
-        plistlib.dumps({
-            "Label": "com.ryanxu.hktd-check",
-            "ProgramArguments": [str(script_path)],
-        })
-    )
-    monkeypatch.setattr(watchdog, "LAUNCHAGENT_DIR", plist_dir)
-    fake = _FakePopen()
-    monkeypatch.setattr(control_api.subprocess, "Popen", fake)
-    return fake
-
-
 def test_disable_calls_launchctl_disable_then_bootout(client, fake_launchctl):
     resp = client.post("/jobs/hktd-check/disable")
     assert resp.status_code == 200
@@ -379,11 +338,24 @@ def test_enable_calls_launchctl_enable_then_bootstrap(client, fake_launchctl):
     assert fake_launchctl.calls[1][1] == "bootstrap"
 
 
-def test_run_spawns_detached_and_returns_immediately(client, fake_popen):
+def test_run_asks_launchd_to_start_the_job(client, fake_launchctl):
     resp = client.post("/jobs/hktd-check/run")
-    assert resp.status_code == 200
     assert resp.json() == {"started": True}
-    assert fake_popen.called
+    target = "gui/%d/com.ryanxu.hktd-check" % os.getuid()
+    assert ["launchctl", "kickstart", target] in fake_launchctl.calls
+
+
+def test_run_refuses_a_disabled_job(client, fake_launchctl, monkeypatch):
+    monkeypatch.setattr(watchdog, "disabled_labels", lambda: {"com.ryanxu.hktd-check"})
+    resp = client.post("/jobs/hktd-check/run")
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "job is disabled"}
+    assert not any(c[1] == "kickstart" for c in fake_launchctl.calls)
+
+
+def test_run_returns_502_when_launchd_refuses(client, monkeypatch):
+    monkeypatch.setattr(control_api.subprocess, "run", _FakeLaunchctl({"kickstart": 1}))
+    assert client.post("/jobs/hktd-check/run").status_code == 502
 
 
 def test_mutating_an_unknown_job_is_404(client):

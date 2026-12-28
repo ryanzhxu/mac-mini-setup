@@ -10,7 +10,7 @@ loopback HTTP so a dashboard UI doesn't need SSH to see it.
     GET /jobs/<job_id>/log?lines=N -> {"lines": [...]} tail of its log file(s)
     POST /jobs/<job_id>/disable  -> launchctl disable + bootout, fresh job_status()
     POST /jobs/<job_id>/enable   -> launchctl enable + bootstrap, fresh job_status()
-    POST /jobs/<job_id>/run      -> spawns the job's own command, {"started": true}
+    POST /jobs/<job_id>/run      -> launchctl kickstart, {"started": true}; 409 if disabled
 
 Deliberately stdlib-only (http.server + a tiny manual router), same reason as
 watchdog.py and jobstate.py: this must keep working if uv, a managed Python,
@@ -242,27 +242,23 @@ def _handle_job_enable(handler, match, query):
 
 
 def _handle_job_run(handler, match, query):
-    """Spawn the job's own command (its plist's ProgramArguments) detached,
-    fire-and-forget -- this does not wait for the job to finish, it only
-    starts it. watchdog.LAUNCHAGENT_DIR (not a plain Path.home() call here)
-    so tests can point it at a fixture directory instead of the real
-    ~/Library/LaunchAgents.
+    """Ask launchd to start the job now, fire-and-forget.
+
+    launchd runs it exactly as it does on schedule -- same working directory,
+    environment and log file -- and `kickstart` without -k leaves a job that
+    is already running alone instead of starting a second copy.
     """
     job = job_by_id(match.group("job_id"))
     if job is None:
         _send_json(handler, 404, {"error": "unknown job"})
         return
-    plist_path = watchdog.LAUNCHAGENT_DIR / (job["label"] + ".plist")
-    with plist_path.open("rb") as plist_file:
-        program_arguments = plistlib.load(plist_file)["ProgramArguments"]
-    subprocess.Popen(
-        program_arguments,
-        cwd=str(Path(program_arguments[0]).parent),
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    if job["label"] in watchdog.disabled_labels():
+        _send_json(handler, 409, {"error": "job is disabled"})
+        return
+    result = _run_launchctl("kickstart", _gui_target(job["label"]))
+    if result.returncode != 0:
+        _send_json(handler, 502, {"error": result.stderr})
+        return
     _send_json(handler, 200, {"started": True})
 
 
