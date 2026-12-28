@@ -7,7 +7,7 @@
 
   StartInterval, not a calendar time: this job is cheap and runs every 5
   minutes, polling com.ryanxu.mini-admin-api's own /jobs route and
-  reporting success/failure through jobstate.py and hc-ping.sh -- the
+  reporting success/failure through jobstate.py and hc-ping.sh - the
   control API cannot report on itself since it never exits.
 -->
 <plist version="1.0">
