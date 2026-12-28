@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>mini.admin</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Roboto+Mono:wght@400;600;700&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <form id="login" hidden>
+    <h1>mini.admin</h1>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button type="submit" class="run">SIGN IN</button>
+    <p id="login-error" role="alert"></p>
+  </form>
+
+  <main id="app" hidden>
+    <header>
+      <div>
+        <h1>mini.admin</h1>
+        <p id="subtitle"></p>
+      </div>
+      <button id="logout" class="link">Sign out</button>
+    </header>
+    <div id="banner" role="alert" hidden></div>
+    <div id="dashboard" hidden>
+      <div class="tiles" id="tiles"></div>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>PROJECT / JOB</th><th>SCHEDULE</th><th>STATUS</th><th>LAST RUN</th><th>DUR</th><th>MEM</th><th></th><th></th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <section class="usage">
+        <h2>bubble-waffle-ordering · Cloudflare Worker</h2>
+        <div id="usage"></div>
+      </section>
+    </div>
+  </main>
+
+  <div id="scrim" hidden></div>
+  <aside id="panel" hidden aria-label="Job detail"></aside>
+  <div id="toast" role="status" hidden></div>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

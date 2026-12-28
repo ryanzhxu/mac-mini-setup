@@ -1,0 +1,99 @@
+/* "Ops Console", from design/mini-admin-ops-console.figcraft. Square corners everywhere. */
+:root {
+  --bg: #0b0d12; --card: #15181f; --row: #12151b; --line: #262b35;
+  --text: #edeff3; --muted: #8a92a6; --faint: #585f70; --accent: #3b9eff;
+  --ok: #34c759; --warn: #ff9f0a; --off: #4d5564; --bad: #ff453a;
+  --sans: Inter, system-ui, sans-serif; --mono: "Roboto Mono", ui-monospace, Menlo, monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--text); font: 10.5px/1.3 var(--sans); }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; border: 0; background: none; }
+button:disabled { opacity: .5; cursor: default; }
+
+main { max-width: 1440px; margin: 0 auto; padding: 24px 28px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 23px; }
+h1 { font-size: 20px; }
+#subtitle { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.link { color: var(--accent); font-weight: 600; }
+
+#banner { background: var(--bad); color: #fff; font-size: 13px; font-weight: 600; padding: 14px 16px; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 26px; }
+.tile { background: var(--card); border: 1px solid var(--line); padding: 13px; min-height: 70px; }
+.label { color: var(--faint); font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+.tile .value { font: 700 22px var(--mono); margin-top: 6px; }
+
+.scroll { overflow-x: auto; }
+table { width: 100%; min-width: 1000px; border-collapse: collapse; table-layout: fixed; }
+th { color: var(--faint); font-size: 9px; letter-spacing: .8px; text-align: left; padding: 0 0 11px; }
+th:first-child { width: 330px; }
+th:nth-child(2) { width: 150px; }
+th:nth-child(3) { width: 90px; }
+th:nth-child(4) { width: 130px; }
+th:nth-child(5) { width: 70px; }
+th:nth-child(6) { width: 90px; }
+th:nth-child(7) { width: 50px; }
+tr.group td { background: var(--card); border-left: 3px solid; color: var(--muted); font-weight: 700; height: 26px; padding-left: 11px; }
+tr.job { background: var(--row); border-bottom: 1px solid var(--line); cursor: pointer; }
+tr.job:hover, tr.job.open { background: #16202e; }
+tr.job td { height: 42px; color: var(--muted); }
+tr.job td:first-child { padding-left: 18px; }
+.name { color: var(--text); font: 600 12px var(--mono); }
+td.num { font-family: var(--mono); }
+
+.pill { display: inline-block; min-width: 52px; height: 18px; line-height: 18px; padding: 0 8px; font-size: 9.5px; font-weight: 700; }
+.pill-OK { background: var(--ok); color: #06240f; }
+.pill-WARN { background: var(--warn); color: #2a1700; }
+.pill-OFF { background: var(--off); color: #fff; }
+.pill-NO-DATA { border: 1px solid var(--off); color: var(--muted); line-height: 16px; white-space: nowrap; }
+
+.toggle { width: 34px; height: 18px; background: var(--off); position: relative; display: block; }
+.toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; background: #fff; }
+.toggle[aria-checked="true"] { background: var(--ok); }
+.toggle[aria-checked="true"]::after { left: 18px; }
+.run { min-width: 78px; height: 24px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 600; }
+
+.usage { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; margin-top: 24px; min-height: 92px; }
+.usage h2 { font-size: 11px; margin-bottom: 18px; }
+#usage { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+.usage .value { font: 700 14px var(--mono); margin-top: 4px; }
+
+#scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .55); }
+#panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100%); background: var(--card); border-left: 2px solid var(--accent); display: flex; flex-direction: column; overflow-y: auto; }
+#panel section { padding: 20px 24px; border-bottom: 1px solid var(--line); }
+#panel h2 { font: 700 20px var(--mono); overflow-wrap: anywhere; padding-right: 28px; }
+.close { position: absolute; top: 20px; right: 22px; color: var(--faint); font-size: 14px; }
+.project { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; margin: 6px 0 16px; }
+.project i { width: 7px; height: 7px; }
+.state { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; margin-bottom: 18px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+.stats div { background: var(--row); border: 1px solid var(--line); padding: 9px; min-height: 56px; }
+.stats .value { font: 700 14px var(--mono); margin-top: 6px; }
+.note { color: var(--muted); overflow-wrap: anywhere; }
+.enabled { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; font-weight: 600; margin-bottom: 18px; }
+#panel section.log { border: 0; flex: 1; display: flex; flex-direction: column; min-height: 260px; }
+.log header { margin-bottom: 9px; }
+pre { flex: 1; min-height: 0; overflow: auto; background: var(--bg); color: var(--muted); font: 9.5px/1.9 var(--mono); padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#login { width: min(300px, 90%); margin: 18vh auto; display: flex; flex-direction: column; gap: 12px; }
+#login label { color: var(--muted); }
+#login input { background: var(--card); border: 1px solid var(--line); padding: 9px 10px; font-size: 16px; }
+#login button { height: 32px; }
+#login-error { color: var(--bad); min-height: 14px; }
+
+#toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--card); border: 1px solid var(--accent); padding: 10px 16px; font-size: 12px; max-width: 90%; }
+
+/* Phones: the same dense table, scrolled sideways, with columns tight enough
+   that job, schedule and status are all on screen before scrolling. */
+@media (max-width: 600px) {
+  main { padding: 16px; }
+  th:first-child { width: 176px; }
+  th:nth-child(2) { width: 104px; }
+  th:nth-child(3) { width: 76px; }
+  table { min-width: 800px; }
+  tr.group td { padding-left: 7px; }
+  tr.job td:first-child { padding-left: 8px; }
+  .name { font-size: 11px; }
+}
