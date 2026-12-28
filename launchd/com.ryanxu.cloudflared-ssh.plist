@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SOURCE OF TRUTH for the SSH tunnel. install-cloudflared-ssh.sh rewrites
+  __HOME__ and writes the result to ~/Library/LaunchAgents/. Do not edit the
+  installed copy.
+
+  The tunnel only dials out; nothing listens to the network. The metrics port
+  is loopback and is what cloudflared_heartbeat.py polls. Autoupdate is off so
+  cloudflared cannot replace itself with a build that no longer runs on
+  Monterey.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ryanxu.cloudflared-ssh</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__HOME__/bin/cloudflared</string>
+        <string>tunnel</string>
+        <string>--config</string>
+        <string>__HOME__/.cloudflared/config.yml</string>
+        <string>--no-autoupdate</string>
+        <string>--metrics</string>
+        <string>127.0.0.1:20250</string>
+        <string>--loglevel</string>
+        <string>warn</string>
+        <string>run</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.cloudflared-ssh.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.cloudflared-ssh.log</string>
+</dict>
+</plist>
