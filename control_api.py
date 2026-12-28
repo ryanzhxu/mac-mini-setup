@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from xml.parsers.expat import ExpatError
 
 import jobstate
 import watchdog
@@ -36,6 +37,8 @@ from jobs_registry import JOBS, job_by_id
 HOST = "127.0.0.1"
 PORT = 8765
 DEFAULT_LOG_LINES = 200
+MAX_LOG_LINES = 2000
+_WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 # classify_job()'s four problem/ok states collapse to the dashboard's smaller
 # status vocabulary -- "off" is handled separately in job_status() below,
@@ -64,7 +67,62 @@ def _latest_timestamp(success, failure):
     return success or failure
 
 
-def job_status(job: dict, disabled: set | None = None) -> dict:
+def schedule_text(plist: dict) -> str | None:
+    """The plist's schedule in words, or None if it is a shape not described
+    here -- a blank beats a wrong schedule."""
+    if plist.get("KeepAlive"):
+        return "continuous"
+    interval = plist.get("StartInterval")
+    if interval:
+        if interval % 3600 == 0:
+            return "every %d h" % (interval // 3600)
+        if interval % 60 == 0:
+            return "every %d min" % (interval // 60)
+        return "every %d s" % interval
+    calendar = plist.get("StartCalendarInterval")
+    if not calendar:
+        return None
+    entries = calendar if isinstance(calendar, list) else [calendar]
+    if any("Hour" not in e or "Day" in e or "Month" in e for e in entries):
+        return None
+    times = ["%02d:%02d" % (e["Hour"], e.get("Minute", 0)) for e in entries]
+    if not any("Weekday" in e for e in entries):
+        return "daily " + ", ".join(times)
+    if not all("Weekday" in e for e in entries):
+        return None
+    return ", ".join("%s %s" % (_WEEKDAYS[e["Weekday"]], t) for e, t in zip(entries, times))
+
+
+def _read_plist(job):
+    try:
+        with (watchdog.LAUNCHAGENT_DIR / (job["label"] + ".plist")).open("rb") as plist_file:
+            return plistlib.load(plist_file)
+    except (OSError, ValueError, ExpatError):
+        return {}
+
+
+def launchctl_pids() -> dict[str, int | None]:
+    """Every loaded label, mapped to its pid if it is running right now."""
+    pids = {}
+    for line in _run_launchctl("list").stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            pids[parts[2]] = int(parts[0]) if parts[0].isdigit() else None
+    return pids
+
+
+def _live_usage(pid):
+    """(cpu percent, resident bytes) of a running process, or (None, None)."""
+    result = subprocess.run(["ps", "-o", "%cpu=,rss=", "-p", str(pid)],
+                            capture_output=True, text=True, timeout=10)
+    try:
+        cpu, rss_kb = result.stdout.split()
+        return float(cpu), int(rss_kb) * 1024
+    except ValueError:
+        return None, None
+
+
+def job_status(job: dict, disabled: set | None = None, pids: dict | None = None) -> dict:
     """Assemble one job's current dashboard status.
 
     The one place status gets assembled, so both the routes below and Task
@@ -95,6 +153,8 @@ def job_status(job: dict, disabled: set | None = None) -> dict:
     """
     if disabled is None:
         disabled = watchdog.disabled_labels()
+    if pids is None:
+        pids = launchctl_pids()
 
     job_id = job["job_id"]
     jobstate_key = job["jobstate_key"]
@@ -128,23 +188,48 @@ def job_status(job: dict, disabled: set | None = None) -> dict:
     if job["label"] in disabled:
         result["status"] = "off"
 
+    pid = pids.get(job["label"])
+    result["enabled"] = job["label"] not in disabled
+    result["running"] = pid is not None
+    result["schedule"] = schedule_text(_read_plist(job))
+    result["cpu_percent"] = result["rss_bytes"] = None
+    # Periodic jobs get per-run figures from cost_wrap; only a continuous one
+    # has anything meaningful to sample while you look.
+    if job["continuous"] and pid is not None:
+        result["cpu_percent"], result["rss_bytes"] = _live_usage(pid)
+
     return result
 
 
+def _last_lines(path, count):
+    """The last `count` lines, reading back from the end so a large log is
+    never loaded whole."""
+    with path.open("rb") as log_file:
+        position = log_file.seek(0, os.SEEK_END)
+        data = b""
+        while position > 0 and data.count(b"\n") <= count:
+            step = min(65536, position)
+            position -= step
+            log_file.seek(position)
+            data = log_file.read(step) + data
+    return data.decode("utf-8", errors="replace").splitlines()[-count:]
+
+
 def _tail_lines(log_paths, lines):
-    """Return up to the last `lines` lines across a job's log file(s),
-    concatenated in declared order. Missing files are skipped, not errors --
-    a job that has never run has no log yet, which is normal, not broken.
+    """Return up to the last `lines` lines (never more than MAX_LOG_LINES)
+    across a job's log file(s), concatenated in declared order. Missing files
+    are skipped, not errors -- a job that has never run has no log yet, which
+    is normal, not broken.
     """
-    collected = []
-    for raw_path in log_paths:
-        path = Path(raw_path).expanduser()
-        try:
-            collected.extend(path.read_text(errors="replace").splitlines())
-        except OSError:
-            continue
+    lines = min(lines, MAX_LOG_LINES)
     if lines <= 0:
         return []
+    collected = []
+    for raw_path in log_paths:
+        try:
+            collected.extend(_last_lines(Path(raw_path).expanduser(), lines))
+        except OSError:
+            continue
     return collected[-lines:]
 
 
@@ -162,7 +247,8 @@ def _handle_list_jobs(handler, match, query):
     # computed once here and threaded through, per job_status()'s own
     # docstring on why that matters.
     disabled = watchdog.disabled_labels()
-    _send_json(handler, 200, [job_status(job, disabled) for job in JOBS])
+    pids = launchctl_pids()
+    _send_json(handler, 200, [job_status(job, disabled, pids) for job in JOBS])
 
 
 def _handle_job_detail(handler, match, query):

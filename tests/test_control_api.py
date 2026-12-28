@@ -1,4 +1,5 @@
 import os
+import plistlib
 import subprocess
 import threading
 import urllib.error
@@ -325,7 +326,8 @@ def fake_launchctl_enable_fails(monkeypatch):
 def test_disable_calls_launchctl_disable_then_bootout(client, fake_launchctl):
     resp = client.post("/jobs/hktd-check/disable")
     assert resp.status_code == 200
-    assert fake_launchctl.calls == [
+    # later calls only read state back for the response
+    assert fake_launchctl.calls[:2] == [
         ["launchctl", "disable", "gui/%d/com.ryanxu.hktd-check" % os.getuid()],
         ["launchctl", "bootout", "gui/%d/com.ryanxu.hktd-check" % os.getuid()],
     ]
@@ -391,3 +393,85 @@ def test_enable_returns_502_when_launchctl_enable_itself_fails(client, fake_laun
     assert fake_launchctl_enable_fails.calls == [
         ["launchctl", "enable", "gui/%d/com.ryanxu.hktd-check" % os.getuid()],
     ]
+
+
+# -- fields the dashboard page needs -------------------------------------
+
+@pytest.mark.parametrize("plist,text", [
+    ({"KeepAlive": True}, "continuous"),
+    ({"StartInterval": 3600}, "every 1 h"),
+    ({"StartInterval": 1200}, "every 20 min"),
+    ({"StartCalendarInterval": {"Hour": 8, "Minute": 15}}, "daily 08:15"),
+    ({"StartCalendarInterval": [{"Hour": 1, "Minute": 45}, {"Hour": 2, "Minute": 45}]},
+     "daily 01:45, 02:45"),
+    ({"StartCalendarInterval": {"Weekday": 0, "Hour": 4, "Minute": 0}}, "Sun 04:00"),
+    # no Hour means "every hour", which the shapes above would mislabel
+    ({"StartCalendarInterval": {"Minute": 5}}, None),
+    ({}, None),
+])
+def test_schedule_text(plist, text):
+    assert control_api.schedule_text(plist) == text
+
+
+@pytest.fixture
+def fake_box(monkeypatch, tmp_path):
+    """launchctl list, ps and the LaunchAgents folder, all faked."""
+    agents = tmp_path / "Agents"
+    agents.mkdir()
+    (agents / "com.ryanxu.hktd-check.plist").write_bytes(
+        plistlib.dumps({"Label": "com.ryanxu.hktd-check", "StartInterval": 3600}))
+    (agents / "com.ryanxu.domainwatch.plist").write_text("<plist><!-- a -- b --></plist>")
+    monkeypatch.setattr(watchdog, "LAUNCHAGENT_DIR", agents)
+
+    listing = ("PID\tStatus\tLabel\n"
+               "123\t0\tcom.ryanxu.hktd-check\n"
+               "-\t0\tcom.ryanxu.domainwatch\n"
+               "57\t-15\tcom.ryanxu.mi-scale-logger\n")
+
+    def fake_run(args, **kwargs):
+        out = ""
+        if args[0] == "ps":
+            out = "  1.5 18000\n"
+        elif args[1] == "list":
+            out = listing
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(control_api.subprocess, "run", fake_run)
+
+
+def test_running_and_schedule_come_from_launchd(client, fake_box):
+    job = client.get("/jobs/hktd-check").json()
+    assert (job["running"], job["schedule"], job["enabled"]) == (True, "every 1 h", True)
+    assert client.get("/jobs/domainwatch").json()["running"] is False
+
+
+def test_continuous_job_reports_cpu_and_rss(client, fake_box):
+    job = client.get("/jobs/mi-scale-logger").json()
+    assert (job["cpu_percent"], job["rss_bytes"]) == (1.5, 18432000)
+
+
+def test_periodic_job_has_null_usage(client, fake_box):
+    job = client.get("/jobs/hktd-check").json()
+    assert (job["cpu_percent"], job["rss_bytes"]) == (None, None)
+
+
+def test_disabled_job_reports_enabled_false(client, fake_box, monkeypatch):
+    monkeypatch.setattr(watchdog, "disabled_labels", lambda: {"com.ryanxu.hktd-check"})
+    assert client.get("/jobs/hktd-check").json()["enabled"] is False
+
+
+def test_unreadable_plist_gives_null_schedule_not_500(client, fake_box):
+    resp = client.get("/jobs/domainwatch")
+    assert resp.status_code == 200
+    assert resp.json()["schedule"] is None
+
+
+def test_log_tail_is_capped(client, tmp_home):
+    log_dir = tmp_home / "Developer" / "hk-td-queue-watcher"
+    log_dir.mkdir(parents=True)
+    (log_dir / "check.log").write_text(
+        "".join("line %d %s\n" % (i, "x" * 100) for i in range(3000)))
+    lines = client.get("/jobs/hktd-check/log?lines=999999").json()["lines"]
+    assert len(lines) == 2000
+    assert lines[0].startswith("line 1000 ")
+    assert lines[-1].startswith("line 2999 ")
