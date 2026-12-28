@@ -36,6 +36,7 @@ Usage:
 import json
 import os
 import plistlib
+import re
 import shutil
 import smtplib
 import socket
@@ -353,6 +354,32 @@ def host_health():
     return problems, summary, facts
 
 
+def disabled_labels():
+    """Labels deliberately turned off via `launchctl disable`, not crashed.
+
+    `launchctl print-disabled gui/<uid>/` lists EVERY label launchd has ever
+    formed an opinion on, including ones that are currently enabled again --
+    re-enabling a previously-disabled label does not remove it from this
+    list, it just flips its recorded value back to false. So presence in the
+    output proves nothing; only the boolean next to it does. Called once per
+    launchagent_health() run, not once per plist, so a dozen installed
+    agents cost one subprocess call here instead of twelve.
+    """
+    try:
+        result = subprocess.run(
+            ["launchctl", "print-disabled", "gui/%d/" % os.getuid()],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        # Same spirit as the per-plist launchctl check below: we could not
+        # even ask the question, so assume nothing is disabled rather than
+        # risk excusing a genuinely broken job.
+        return set()
+    if result.returncode != 0:
+        return set()
+    return {match.group(1) for match in
+            re.finditer(r'"([^"]+)"\s*=>\s*true', result.stdout)}
+
+
 def launchagent_health():
     """Check that every LaunchAgent we installed is actually loaded.
 
@@ -362,11 +389,18 @@ def launchagent_health():
     exists yet" unless something checks launchd directly, independent of
     whatever the job itself may or may not have written. This is that check.
 
+    A label that is installed but not loaded is not automatically broken,
+    though: the dashboard can deliberately turn a job off with `launchctl
+    disable` + `bootout`, and that must read as "expected off", not as the
+    same alert a crash would produce.
+
     Returns (problems, summary) in the same shape as host_health().
     """
     problems, summary = [], []
     if not LAUNCHAGENT_DIR.is_dir():
         return problems, summary
+
+    disabled = disabled_labels()
 
     for path in sorted(LAUNCHAGENT_DIR.glob(LAUNCHAGENT_PREFIX + "*.plist")):
         try:
@@ -398,6 +432,8 @@ def launchagent_health():
             continue
         if result.returncode == 0:
             summary.append("%s: loaded" % label)
+        elif label in disabled:
+            summary.append("%s: disabled (expected off)" % label)
         else:
             problems.append(("launchagent:" + label,
                              "%s — plist is installed at %s but NOT loaded in "
@@ -425,6 +461,35 @@ def read_jobs():
     return jobs, unreadable
 
 
+def classify_job(data, now):
+    """Classify one job's state dict as "ok", "stale", "failing", or
+    "nosuccess".
+
+    The single decision tree behind assess()'s per-job alerting, extracted so
+    the mini-admin dashboard's job_status() can reuse it -- both read
+    DEFAULT_MAX_AGE/FAILURE_THRESHOLD off this same function, so the watchdog
+    and the dashboard can never disagree about the same job's status. Mirrors
+    assess()'s checks in the same order: no recorded success is "nosuccess";
+    past its max_age is "stale"; enough consecutive failures while still
+    within max_age is "failing"; otherwise "ok".
+    """
+    max_age = int(data.get("max_age_seconds") or DEFAULT_MAX_AGE)
+    last_success = parse_time(data.get("last_success"))
+    failures = int(data.get("consecutive_failures") or 0)
+
+    if last_success is None:
+        return "nosuccess"
+
+    age = (now - last_success).total_seconds()
+    if age > max_age:
+        return "stale"
+
+    if failures >= FAILURE_THRESHOLD:
+        return "failing"
+
+    return "ok"
+
+
 def assess(jobs, unreadable, now):
     """Classify every job. Returns (problems, healthy) as lists of strings."""
     problems, healthy = [], []
@@ -443,7 +508,9 @@ def assess(jobs, unreadable, now):
         failures = int(data.get("consecutive_failures") or 0)
         note = (data.get("note") or "").strip()
 
-        if last_success is None:
+        status = classify_job(data, now)
+
+        if status == "nosuccess":
             problems.append((
                 "nosuccess:" + key,
                 "%s — has never recorded a success (expected at least every %s)"
@@ -452,7 +519,8 @@ def assess(jobs, unreadable, now):
             continue
 
         age = (now - last_success).total_seconds()
-        if age > max_age:
+
+        if status == "stale":
             detail = "%s — last success %s ago, expected every %s" % (
                 name, human(age), human(max_age))
             if last_failure and last_failure > last_success:
@@ -464,7 +532,7 @@ def assess(jobs, unreadable, now):
             problems.append(("stale:" + key, detail))
             continue
 
-        if failures >= FAILURE_THRESHOLD:
+        if status == "failing":
             detail = "%s — %d consecutive failures (last success %s ago)" % (
                 name, failures, human(age))
             if note:

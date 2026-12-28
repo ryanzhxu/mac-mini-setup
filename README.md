@@ -305,3 +305,59 @@ repo.
 
 See `CLAUDE.md` here, and `MAC-MINI-HOME-SERVER.md` here for the
 longer reference.
+
+## Part 7 — The dashboard (mini.admin)
+
+`https://mini.ryanxu.dev`: every job's status, on/off, Run now and logs, behind
+one password, with no VPN.
+
+    browser -> Worker (web/) -> Cloudflare Access -> tunnel -> control_api.py on the mini
+
+The mini accepts no inbound connection. `control_api.py` listens only on
+127.0.0.1 and has no login of its own, so the Access application on
+`mini-api.ryanxu.dev` is its only gate. Never point anything at that hostname
+without it.
+
+### Run it locally
+
+    cd web && cp .dev.vars.example .dev.vars    # fill in test values
+    env -u CLOUDFLARE_API_TOKEN wrangler dev --local-upstream localhost:8787 \
+        --var MINI_API_ORIGIN:http://127.0.0.1:8765
+
+Tests: `python3 -m pytest -q` and `node --test web/test/*.test.mjs`.
+
+### Deploy
+
+A merge that touches `web/` deploys through GitHub Actions, using the repository
+secret `CLOUDFLARE_DEPLOY_TOKEN` (the "Edit Cloudflare Workers" token template,
+limited to this account and `ryanxu.dev`).
+
+The first deploy, or a password change: `bash web/go-live.sh`.
+
+By hand, from `web/`, with `CLOUDFLARE_API_TOKEN` set to that deploy token and
+**never** the broad token that may already be in your shell.
+
+The API on the mini is separate. The installer only copies files, and an agent
+that is already loaded keeps running the old code until you restart it:
+
+    ./install-mini-admin.sh mini
+    ssh mini 'launchctl kickstart -k gui/$(id -u)/com.ryanxu.mini-admin-api'
+
+Do this before deploying a page that needs new API fields.
+
+### Secrets (`wrangler secret put <NAME>`, from `web/`)
+
+| Name | What it is |
+|---|---|
+| `DASHBOARD_PASSWORD` | the password you type. **Long and random** (a password manager's): there is no second factor, and the throttle only slows guessing |
+| `SESSION_SECRET` | random; signs the 30-day session (`openssl rand -hex 32`) |
+| `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET` | Access service token `mini-admin-worker`, **expires 2027-12-28** |
+
+To change the password, put a new `DASHBOARD_PASSWORD`. Existing sessions stay
+signed in until you also put a new `SESSION_SECRET`.
+
+### What it does not show
+
+Run time and memory are blank for scheduled jobs: nothing wraps them in
+`cost_wrap.py` yet. The Cloudflare usage panel reads "—" until its query is
+built (it needs an Account Analytics: Read token).

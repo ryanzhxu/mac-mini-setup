@@ -1,0 +1,6 @@
+# Copy to .dev.vars for `wrangler dev`. Production values: `wrangler secret put <NAME>`.
+DASHBOARD_PASSWORD=
+SESSION_SECRET=
+ACCESS_CLIENT_ID=
+ACCESS_CLIENT_SECRET=
+CF_ANALYTICS_TOKEN=
