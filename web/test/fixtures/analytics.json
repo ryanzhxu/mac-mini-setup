@@ -1,0 +1,1 @@
+{"data":{"viewer":{"accounts":[{"worker":[{"quantiles":{"cpuTimeP50":208,"cpuTimeP99":12934},"sum":{"errors":0,"requests":65}}],"kv":[{"sum":{"requests":13}}]}]}},"errors":null}

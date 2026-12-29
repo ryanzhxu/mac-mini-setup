@@ -276,7 +276,7 @@ document.addEventListener("keydown", (event) => { if (event.key === "Escape" && 
 
 async function tick() {
   if (document.visibilityState !== "visible" || !$("login").hidden) return;
-  await refresh();
+  await Promise.all([refresh(), refreshUsage()]);
   if (openId) loadLog(openId, log.requested);
 }
 setInterval(tick, REFRESH_MS);

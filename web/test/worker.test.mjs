@@ -41,7 +41,7 @@ test("every /api route but login is 401 without a session, and the mini is not c
   const calls = mini();
   for (const [method, path] of [
     ["GET", "/api/jobs"], ["GET", "/api/jobs/hktd-check"], ["GET", "/api/jobs/hktd-check/log"],
-    ["POST", "/api/jobs/hktd-check/run"], ["POST", "/api/jobs/hktd-check/disable"], ["POST", "/api/logout"],
+    ["POST", "/api/jobs/hktd-check/run"], ["POST", "/api/jobs/hktd-check/disable"], ["POST", "/api/logout"], ["GET", "/api/cloudflare"],
   ]) {
     assert.equal((await send(method, path, { session: false })).status, 401, `${method} ${path}`);
   }
@@ -163,4 +163,23 @@ test("guesses from one IPv6 /64 share a throttle; other networks do not", async 
     }), e);
   }
   assert.deepEqual(keys, ["2001:db8:1:2", "2001:db8:1:2", "2001:db8:1:3", "2001:db8:0:0", "203.0.113.7"]);
+});
+
+test("usage figures are served to a signed-in user, without the token", async () => {
+  mini(() => Response.json({ data: { viewer: { accounts: [{ worker: [], kv: [{ sum: { requests: 3 } }] }] } } }));
+  const response = await send("GET", "/api/cloudflare", { e: env({ CF_ANALYTICS_TOKEN: "analytics-token" }) });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  const text = await response.text();
+  assert.equal(JSON.parse(text).kv_writes, 3);
+  assert.ok(!text.includes("analytics-token"));
+});
+
+test("unreadable analytics is a 502, and posting to it is a 404", async () => {
+  mini(() => new Response("nope", { status: 500 }));
+  const e = env({ CF_ANALYTICS_TOKEN: "analytics-token" });
+  const response = await send("GET", "/api/cloudflare", { e });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "analytics_unavailable" });
+  assert.equal((await send("POST", "/api/cloudflare", { e })).status, 404);
 });

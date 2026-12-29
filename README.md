@@ -352,6 +352,7 @@ Do this before deploying a page that needs new API fields.
 | `DASHBOARD_PASSWORD` | the password you type. **Long and random** (a password manager's): there is no second factor, and the throttle only slows guessing |
 | `SESSION_SECRET` | random; signs the 30-day session (`openssl rand -hex 32`) |
 | `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET` | Access service token `mini-admin-worker`, **expires 2027-12-28** |
+| `CF_ANALYTICS_TOKEN` | a token with only Account → Account Analytics → Read, for the usage panel |
 
 To change the password, put a new `DASHBOARD_PASSWORD`. Existing sessions stay
 signed in until you also put a new `SESSION_SECRET`.
@@ -359,5 +360,9 @@ signed in until you also put a new `SESSION_SECRET`.
 ### What it does not show
 
 Run time and memory are blank for scheduled jobs: nothing wraps them in
-`cost_wrap.py` yet. The Cloudflare usage panel reads "—" until its query is
-built (it needs an Account Analytics: Read token).
+`cost_wrap.py` yet.
+
+The usage panel shows `bubble-waffle-ordering`: requests, errors and CPU over 24
+hours, and its KV writes since 00:00 UTC. The 1,000-a-day allowance is shared by
+the whole account, so other Workers' writes are not in that figure. "—" means the
+figures could not be read, never zero.
