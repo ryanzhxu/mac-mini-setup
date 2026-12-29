@@ -87,6 +87,9 @@ The tunnel token was tried on 2026-12-28: `authorization denied`.
 
 If a query is denied or empty, drop Task 7 and the panel; the rest stands.
 
+**Result 2026-12-28: PASSED.** 65 requests, 0 errors; 13 KV writes on 2026-12-27 and none
+yet on the 28th, so an empty KV reply is a real zero. The reply is saved as the fixture.
+
 ### Task 3: "Run now" goes through launchd
 
 Today `POST /jobs/<id>/run` starts the command itself: it uses the program's folder as the working directory (`/bin`, `/usr/bin`), ignores the plist's `WorkingDirectory`, discards output so the run never appears in the log, and can start a second copy.

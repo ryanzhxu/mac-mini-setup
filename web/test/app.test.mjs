@@ -23,14 +23,23 @@ const held = () => { let release; const promise = new Promise((r) => { release =
 
 let onJobs = () => jobs(1);
 let onLogout = () => new Response(null, { status: 204 });
+let onUsage = () => Response.json({ error: "analytics_unavailable" }, { status: 502 });
 globalThis.fetch = async (path) => {
   if (path === "/api/jobs") return onJobs();
   if (path === "/api/logout") return onLogout();
+  if (path === "/api/cloudflare") return onUsage();
   return Response.json({ error: "not found" }, { status: 404 });
 };
 
 await import("../public/app.mjs");
 const clickSignOut = () => $("logout").handlers.click();
+
+test("an open page keeps the usage figures current, not just the jobs", async () => {
+  onUsage = () => Response.json({ requests: 7, errors: 0, kv_writes: 0, cpu_p50_ms: 1, cpu_p99_ms: 2 });
+  await tick();
+  const [, value] = $("usage").children[0].children;
+  assert.equal(value.textContent, "7");
+});
 
 test("an older refresh reply does not overwrite a newer one", async () => {
   const slow = held();

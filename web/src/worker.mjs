@@ -1,6 +1,7 @@
 // Routing for /api/*. Everything else is a static file in public/, which
 // Cloudflare serves without running this.
 
+import { workerStats } from "./analytics.mjs";
 import { isValidSession, makeSession, passwordMatches, SESSION_MS } from "./auth.mjs";
 import { callMini, json } from "./mini.mjs";
 
@@ -42,6 +43,15 @@ async function login(request, env) {
   return noContent(sessionCookie(session, SESSION_MS / 1000));
 }
 
+async function usage(env) {
+  try {
+    return json(await workerStats(env, Date.now()));
+  } catch (error) {
+    console.warn("analytics unavailable:", error.message);
+    return json({ error: "analytics_unavailable" }, 502);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -57,6 +67,8 @@ export default {
       return json({ error: "not signed in" }, 401);
     }
     if (pathname === "/api/logout" && request.method === "POST") return noContent(sessionCookie("", 0));
+
+    if (pathname === "/api/cloudflare" && request.method === "GET") return usage(env);
 
     const match = JOB_ROUTE.exec(pathname);
     const [, id, action] = match ?? [];
