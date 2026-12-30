@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SOURCE OF TRUTH for ci_watch.py's schedule. install-mini-admin.sh fills in
+  __HOME__ and copies this to ~/Library/LaunchAgents/.
+  It needs ~/.config/ci-watch/token (mode 600).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ryanxu.ci-watch</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>__HOME__/bin/ci_watch.py</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.ci-watch.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/com.ryanxu.ci-watch.log</string>
+</dict>
+</plist>

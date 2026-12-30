@@ -28,6 +28,7 @@ TARGET="${1:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 API_LABEL="com.ryanxu.mini-admin-api"
 HEARTBEAT_LABEL="com.ryanxu.mini-admin-heartbeat"
+CI_LABEL="com.ryanxu.ci-watch"
 
 say() { printf "\n\033[1m== %s\033[0m\n" "$1"; }
 ok()  { printf "   \xe2\x9c\x93 %s\n" "$1"; }
@@ -55,14 +56,14 @@ ssh "$TARGET" "mkdir -p ~/bin ~/Library/Logs ~/Library/LaunchAgents"
 # failing on the target, which the verification step below would otherwise
 # blame on control_api.py. install-watchdog.sh deploys monitor_email.py but
 # not status_email.py; don't assume either was deployed by it.
-scp -q "$HERE/control_api.py" "$HERE/jobs_registry.py" "$HERE/mini_admin_heartbeat.py" \
+scp -q "$HERE/control_api.py" "$HERE/jobs_registry.py" "$HERE/mini_admin_heartbeat.py" "$HERE/ci_watch.py" \
     "$HERE/cost_wrap.py" "$HERE/watchdog.py" "$HERE/status_email.py" "$HERE/monitor_email.py" \
     "$TARGET:bin/"
-ssh "$TARGET" "chmod +x ~/bin/control_api.py ~/bin/mini_admin_heartbeat.py ~/bin/cost_wrap.py ~/bin/watchdog.py"
+ssh "$TARGET" "chmod +x ~/bin/control_api.py ~/bin/mini_admin_heartbeat.py ~/bin/ci_watch.py ~/bin/cost_wrap.py ~/bin/watchdog.py"
 ok "~/bin/control_api.py, ~/bin/jobs_registry.py, ~/bin/mini_admin_heartbeat.py, ~/bin/cost_wrap.py, ~/bin/watchdog.py, ~/bin/status_email.py, ~/bin/monitor_email.py"
 
-say "3. Install both LaunchAgent plists"
-for LABEL in "$API_LABEL" "$HEARTBEAT_LABEL"; do
+say "3. Install the LaunchAgent plists"
+for LABEL in "$API_LABEL" "$HEARTBEAT_LABEL" "$CI_LABEL"; do
     sed "s#__HOME__#$REMOTE_HOME#g" "$HERE/launchd/$LABEL.plist" > "/tmp/$LABEL.plist"
     scp -q "/tmp/$LABEL.plist" "$TARGET:Library/LaunchAgents/$LABEL.plist"
     rm -f "/tmp/$LABEL.plist"
@@ -92,6 +93,9 @@ cat <<EOF
 
      ssh $TARGET "launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/$API_LABEL.plist"
      ssh $TARGET "launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/$HEARTBEAT_LABEL.plist"
+     ssh $TARGET "launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/$CI_LABEL.plist"
+
+   $CI_LABEL also needs ~/.config/ci-watch/token on the mini (mode 600).
 
    Then check both actually loaded:
 

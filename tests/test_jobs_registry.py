@@ -1,13 +1,13 @@
 from jobs_registry import JOBS, job_by_id
 
 
-def test_registry_has_exactly_the_twelve_verified_jobs():
+def test_registry_has_exactly_the_verified_jobs():
     ids = {j["job_id"] for j in JOBS}
     assert ids == {
         "hktd-check", "hktd-watcher", "hktd-report", "hktd-digest",
         "refurb-check", "refurb-digest", "domainwatch",
         "cathay-redemption-watcher", "bubblewaffle-menusync",
-        "mi-scale-logger", "watchdog", "markdelete",
+        "mi-scale-logger", "watchdog", "markdelete", "ci-watch",
     }
 
 

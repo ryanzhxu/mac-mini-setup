@@ -21,7 +21,7 @@ import pytest
 REPO_ROOT = Path(__file__).parent.parent
 PRODUCTION_PYTHON = "/usr/bin/python3"
 
-MODULES = ["control_api", "cost_wrap", "mini_admin_heartbeat", "jobs_registry", "watchdog"]
+MODULES = ["control_api", "cost_wrap", "mini_admin_heartbeat", "jobs_registry", "watchdog", "ci_watch"]
 
 
 @pytest.mark.skipif(

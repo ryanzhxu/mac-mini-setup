@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from jobs_registry import JOBS
+
 import control_api
 import watchdog
 from conftest import _Response
@@ -159,7 +161,7 @@ def test_job_status_disabled_job_reports_off_not_warn(tmp_home, write_jobstate, 
 
 
 def test_get_jobs_calls_disabled_labels_exactly_once_not_per_job(client, monkeypatch):
-    """GET /jobs lists all 12 jobs. disabled_labels() shells out to
+    """GET /jobs lists every job. disabled_labels() shells out to
     `launchctl print-disabled` -- it must be called once for the whole
     response, not once per job, the same way watchdog.py's own
     launchagent_health() already does it.
@@ -173,15 +175,15 @@ def test_get_jobs_calls_disabled_labels_exactly_once_not_per_job(client, monkeyp
     monkeypatch.setattr(control_api.subprocess, "run", fake_run)
     resp = client.get("/jobs")
     assert resp.status_code == 200
-    assert len(resp.json()) == 12
+    assert len(resp.json()) == len(JOBS)
     print_disabled_calls = [c for c in calls if len(c) > 1 and c[1] == "print-disabled"]
     assert len(print_disabled_calls) == 1
 
 
-def test_get_jobs_endpoint_returns_all_twelve(client):
+def test_get_jobs_endpoint_returns_every_job(client):
     resp = client.get("/jobs")
     assert resp.status_code == 200
-    assert len(resp.json()) == 12
+    assert len(resp.json()) == len(JOBS)
 
 
 def test_get_job_detail_returns_single_item(client):
