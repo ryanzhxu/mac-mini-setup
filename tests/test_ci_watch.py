@@ -11,8 +11,10 @@ class FakeGitHub:
     def __init__(self):
         self.repos = {}
 
-    def add(self, repo, runs, state="active", job="deploy", step="Deploy Worker"):
-        self.repos[repo] = {"runs": runs, "state": state, "job": job, "step": step}
+    def add(self, repo, runs, state="active", job="deploy", step="Deploy Worker", jobs=None):
+        jobs = jobs if jobs is not None else [
+            {"name": job, "conclusion": "failure", "steps": [{"name": step, "conclusion": "failure"}]}]
+        self.repos[repo] = {"runs": runs, "state": state, "jobs": jobs}
 
     def __call__(self, path):
         if path.startswith("/user/repos"):
@@ -20,8 +22,7 @@ class FakeGitHub:
                      "archived": False} for n in self.repos]
         repo = self.repos[path.split("/")[3]]
         if path.endswith("/jobs?per_page=100"):
-            return {"jobs": [{"name": repo["job"], "conclusion": "failure",
-                              "steps": [{"name": repo["step"], "conclusion": "failure"}]}]}
+            return {"jobs": repo["jobs"]}
         if "/runs?" in path:
             return {"workflow_runs": [
                 {"id": 1, "conclusion": c, "event": "push", "html_url": "https://x/run",
@@ -146,3 +147,11 @@ def test_the_api_serves_the_red_list(client, tmp_home):
     stored = {"checked_at": "2026-12-01T00:00:00+00:00", "red": {"w/7": {"repo": "w"}}}
     (folder / "state.json").write_text(json.dumps(stored))
     assert client.get("/ci").json() == stored
+
+
+def test_a_run_that_never_started_is_not_reported_as_a_code_failure(github, mail, tmp_path):
+    github.add("widget", ["failure"], jobs=[{"name": "test", "conclusion": "cancelled", "steps": []}])
+    ci_watch.run(github, mail, tmp_path / "state.json")
+    subject, body = mail.sent[0]
+    assert subject == "[DOWN] widget health — never started"
+    assert "No step ran" in body

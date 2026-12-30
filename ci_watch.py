@@ -51,6 +51,7 @@ IMPACT = {
     "deploy": "The live version may be old or half-updated.",
     "scheduled job": "A scheduled job did not complete.",
     "job": "Open the run to see what broke.",
+    "never started": "No step ran. Usually GitHub had no runner, or the workflow file is invalid.",
     "schedule off": "GitHub switched this schedule off. It will not run until you re-enable it.",
 }
 
@@ -91,7 +92,8 @@ def _describe(get, repo, workflow, run):
                 item["step"] = next((s["name"] for s in job.get("steps") or []
                                      if s["conclusion"] in FAILED), "")
                 break
-        item["stage"] = stage(item["job"], item["step"], run["event"])
+        ran = any(job.get("steps") for job in jobs["jobs"])
+        item["stage"] = stage(item["job"], item["step"], run["event"]) if ran else "never started"
     else:
         item["stage"] = "schedule off"
     item["impact"] = IMPACT["schedule off" if disabled else item["stage"]]
@@ -141,7 +143,9 @@ def _slug(name):
 
 
 def _headline(item):
-    return item["stage"] if item["stage"] == "schedule off" else item["stage"] + " failed"
+    if item["stage"] in ("schedule off", "never started"):
+        return item["stage"]
+    return item["stage"] + " failed"
 
 
 def compose(red, broke, fixed):
