@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { toView, usageView } from "../public/view.mjs";
+import { ciView, toView, usageView } from "../public/view.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const job = (over = {}) => ({
@@ -74,4 +74,19 @@ test("a job that writes no heartbeat does not claim it never ran", () => {
   assert.equal(row({ status: "no-heartbeat", last_run: null }).lastRun, "—");
   assert.equal(row({ status: "off", last_run: null }).lastRun, "never");
   assert.equal(row({ status: "no-heartbeat", last_run: "2026-12-28T11:58:00+00:00" }).lastRun, "2m ago");
+});
+
+const red = { "w/7": { repo: "widget", workflow: "CI", stage: "deploy", impact: "Old or half-updated.", since: "2026-12-01", url: "https://github.com/me/widget/actions" } };
+
+test("red workflows are listed with stage, impact and link", () => {
+  const { note, rows } = ciView({ checked_at: "2026-12-28T11:55:00+00:00", red }, NOW);
+  assert.equal(note, "1 red on main · checked 5m ago");
+  assert.deepEqual(rows, [{ repo: "widget", workflow: "CI", stage: "deploy", impact: "Old or half-updated.", since: "2026-12-01", url: "https://github.com/me/widget/actions" }]);
+});
+
+test("green is only claimed from a recent check", () => {
+  assert.equal(ciView({ checked_at: "2026-12-28T11:55:00+00:00", red: {} }, NOW).note, "Every default branch is green · checked 5m ago");
+  for (const data of [null, { checked_at: null, red: {} }, { checked_at: "2026-12-28T09:00:00+00:00", red: {} }]) {
+    assert.match(ciView(data, NOW).note, /unknown/);
+  }
 });

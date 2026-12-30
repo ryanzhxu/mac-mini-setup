@@ -357,6 +357,16 @@ Do this before deploying a page that needs new API fields.
 To change the password, put a new `DASHBOARD_PASSWORD`. Existing sessions stay
 signed in until you also put a new `SESSION_SECRET`.
 
+### CI watch
+
+`ci_watch.py` runs on the mini every 10 minutes and reads every repo's default
+branch. It mails when a workflow turns red or recovers, never per run, and the
+dashboard's "CI · waiting on you" panel is the list of what is still red.
+
+It needs `~/.config/ci-watch/token` (mode 600): a fine-grained GitHub token,
+all repositories, Actions read-only. When the token expires the job fails and
+the watchdog says so. `ci_watch.py --dry-run` prints the mail without sending.
+
 ### What it does not show
 
 Run time and memory are blank for scheduled jobs: nothing wraps them in

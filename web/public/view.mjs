@@ -64,6 +64,20 @@ export function toView(jobs, nowMs) {
   };
 }
 
+// ci_watch.py runs every 10 minutes; an hour without it means the list is old.
+const CI_STALE_MS = 3600000;
+
+export function ciView(data, nowMs) {
+  const checked = Date.parse(data?.checked_at ?? "");
+  const rows = Object.values(data?.red ?? {}).map(({ repo, workflow, stage, impact, since, url }) =>
+    ({ repo, workflow, stage, impact, since, url }));
+  if (Number.isNaN(checked)) return { note: "CI status unknown", rows };
+  const when = `checked ${age(data.checked_at, nowMs)}`;
+  if (nowMs - checked > CI_STALE_MS) return { note: `CI status unknown · last ${when}`, rows };
+  const summary = rows.length ? `${rows.length} red on main` : "Every default branch is green";
+  return { note: `${summary} · ${when}`, rows };
+}
+
 // KV's free-plan allowance of writes per day, shown as the design draws it.
 const KV_WRITE_LIMIT = 1000;
 

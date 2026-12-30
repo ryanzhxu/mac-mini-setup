@@ -1,11 +1,12 @@
 // The page. All data reaches the screen through textContent -- never as HTML.
-import { toView, usageView } from "./view.mjs";
+import { ciView, toView, usageView } from "./view.mjs";
 
 const REFRESH_MS = 30000;
 const $ = (id) => document.getElementById(id);
 
 let view = null;   // last good job list; null whenever the mini is out of reach
 let usage = null;
+let ci = null;
 let openId = null;
 let log = { id: null, lines: null, requested: 200 };
 const busy = new Set(); // job ids with a change in flight
@@ -103,6 +104,24 @@ async function refreshUsage() {
   if (view) render();
 }
 
+async function refreshCi() {
+  try {
+    ci = await api("/api/ci");
+  } catch {
+    ci = null; // reads as "unknown", never as green
+  }
+  if (view) render();
+}
+
+function ciRow(item) {
+  const link = el("a", { text: `${item.repo} · ${item.workflow}`, target: "_blank", rel: "noreferrer" });
+  if (item.url?.startsWith("https://github.com/")) link.setAttribute("href", item.url);
+  return el("li", {}, link,
+    el("span", { class: "pill pill-WARN", text: item.stage }),
+    el("span", { text: item.impact }),
+    el("span", { class: "num", text: item.since }));
+}
+
 async function change(id, action) {
   if (busy.has(id)) return;
   busy.add(id);
@@ -141,6 +160,9 @@ const figure = (label, value, cls) =>
 
 function render() {
   const figures = usageView(usage);
+  const builds = ciView(ci, Date.now());
+  $("ci-note").textContent = builds.note;
+  $("ci").replaceChildren(...builds.rows.map(ciRow));
   $("subtitle").textContent = `${view.tiles.jobs} jobs across ${view.tiles.projects} projects`;
   $("tiles").replaceChildren(
     figure("JOBS", String(view.tiles.jobs), "tile"),
@@ -260,6 +282,7 @@ $("login").addEventListener("submit", async (event) => {
   $("login").hidden = true;
   await refresh();
   refreshUsage();
+  refreshCi();
 });
 $("logout").addEventListener("click", async () => {
   try {
@@ -276,11 +299,14 @@ document.addEventListener("keydown", (event) => { if (event.key === "Escape" && 
 
 async function tick() {
   if (document.visibilityState !== "visible" || !$("login").hidden) return;
-  await Promise.all([refresh(), refreshUsage()]);
+  await Promise.all([refresh(), refreshUsage(), refreshCi()]);
   if (openId) loadLog(openId, log.requested);
 }
 setInterval(tick, REFRESH_MS);
 document.addEventListener("visibilitychange", tick);
 
 await refresh();
-if ($("login").hidden) refreshUsage();
+if ($("login").hidden) {
+  refreshUsage();
+  refreshCi();
+}

@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 from xml.parsers.expat import ExpatError
 
 import jobstate
+import ci_watch
 import watchdog
 from jobs_registry import JOBS, job_by_id
 
@@ -284,6 +285,16 @@ def _handle_job_log(handler, match, query):
     _send_json(handler, 200, {"lines": _tail_lines(job["log_paths"], lines)})
 
 
+def _handle_ci(handler, match, query):
+    # ci_watch.py owns this file. No file yet is "never checked", which the
+    # page must not draw as green.
+    try:
+        data = json.loads(ci_watch.state_file().read_text())
+    except (OSError, ValueError):
+        data = {"checked_at": None, "red": {}}
+    _send_json(handler, 200, data)
+
+
 def _gui_target(label):
     return "gui/%d/%s" % (os.getuid(), label)
 
@@ -373,6 +384,7 @@ def _handle_job_run(handler, match, query):
 # (method, compiled path pattern, handler) -- checked in order, first match
 # wins. Anchored patterns mean /jobs/<id> and /jobs/<id>/log never collide.
 ROUTES = (
+    ("GET", re.compile(r"^/ci$"), _handle_ci),
     ("GET", re.compile(r"^/jobs/(?P<job_id>[^/]+)/log$"), _handle_job_log),
     ("GET", re.compile(r"^/jobs/(?P<job_id>[^/]+)$"), _handle_job_detail),
     ("GET", re.compile(r"^/jobs$"), _handle_list_jobs),

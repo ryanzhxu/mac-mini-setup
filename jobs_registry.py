@@ -90,6 +90,14 @@ JOBS = [
         "continuous": True,
     },
     {
+        "job_id": "ci-watch",
+        "label": "com.ryanxu.ci-watch",
+        "project": "mac-mini-setup",
+        "jobstate_key": "ci-watch",
+        "log_paths": ["~/Library/Logs/com.ryanxu.ci-watch.log"],
+        "continuous": False,
+    },
+    {
         "job_id": "watchdog",
         "label": "com.ryanxu.watchdog",
         "project": "mac-mini-setup",

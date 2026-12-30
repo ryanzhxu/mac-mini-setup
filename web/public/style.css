@@ -25,6 +25,13 @@ h1 { font-size: 20px; }
 .label { color: var(--faint); font-size: 9px; font-weight: 700; letter-spacing: 1px; }
 .tile .value { font: 700 22px var(--mono); margin-top: 6px; }
 
+.ci { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; margin-bottom: 24px; }
+.ci h2 { font-size: 11px; margin-bottom: 8px; }
+.ci p { color: var(--muted); }
+.ci ul { list-style: none; }
+.ci li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--line); margin-top: 8px; color: var(--muted); }
+.ci a { color: var(--text); font: 600 12px var(--mono); }
+
 .scroll { overflow-x: auto; }
 table { width: 100%; min-width: 1000px; border-collapse: collapse; table-layout: fixed; }
 th { color: var(--faint); font-size: 9px; letter-spacing: .8px; text-align: left; padding: 0 0 11px; }

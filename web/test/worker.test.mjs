@@ -41,7 +41,7 @@ test("every /api route but login is 401 without a session, and the mini is not c
   const calls = mini();
   for (const [method, path] of [
     ["GET", "/api/jobs"], ["GET", "/api/jobs/hktd-check"], ["GET", "/api/jobs/hktd-check/log"],
-    ["POST", "/api/jobs/hktd-check/run"], ["POST", "/api/jobs/hktd-check/disable"], ["POST", "/api/logout"], ["GET", "/api/cloudflare"],
+    ["POST", "/api/jobs/hktd-check/run"], ["POST", "/api/jobs/hktd-check/disable"], ["POST", "/api/logout"], ["GET", "/api/cloudflare"], ["GET", "/api/ci"],
   ]) {
     assert.equal((await send(method, path, { session: false })).status, 401, `${method} ${path}`);
   }
@@ -182,4 +182,10 @@ test("unreadable analytics is a 502, and posting to it is a 404", async () => {
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: "analytics_unavailable" });
   assert.equal((await send("POST", "/api/cloudflare", { e })).status, 404);
+});
+
+test("the CI list is read from the mini", async () => {
+  const calls = mini(() => Response.json({ checked_at: null, red: {} }));
+  assert.equal((await send("GET", "/api/ci")).status, 200);
+  assert.equal(calls[0].url, "https://mini-api.example/ci");
 });

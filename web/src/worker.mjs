@@ -70,6 +70,8 @@ export default {
 
     if (pathname === "/api/cloudflare" && request.method === "GET") return usage(env);
 
+    if (pathname === "/api/ci" && request.method === "GET") return callMini(env, "GET", "/ci");
+
     const match = JOB_ROUTE.exec(pathname);
     const [, id, action] = match ?? [];
     if (!match || request.method !== (CHANGES.includes(action) ? "POST" : "GET")) {
